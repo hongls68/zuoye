@@ -530,6 +530,24 @@ def main() -> int:
     g = nl.guard_answer("姿态无法判定，读数缺失。", trace_w, "板子什么姿态")
     check("读不到就如实说读不到 → 放行", g["guardrails"] == [], g["guardrails"])
 
+    print("\n== 22. ★ 新工具注册 + 视觉分数不许写成现实概率（第8/10/11周） ==")
+    # 工具必须真的进白名单，否则运行时模型永远看不到多源/上下文/视觉数据。
+    for name in ("get_source_states", "get_context", "get_vision_results"):
+        check("新工具 %s 已注册" % name, name in nl.TOOLS and name in nl.TOOLS, name)
+        check("新工具 %s 有 spec" % name,
+              any(s["function"]["name"] == name for s in nl.TOOL_SPECS))
+    # 守卫：把模型分数说成现实概率必须拦
+    trace_v = [{"tool": "get_vision_results", "state": "ok",
+                "result": {"ok": True, "state": "OK",
+                           "data": [{"score": 0.85, "label": "blocked"}]}}]
+    g = nl.guard_answer("画面被遮挡的可能性是 85%。", trace_v, "画面清晰吗")
+    check("★ 拦下把模型分数说成现实概率",
+          "score_as_probability" in g["guardrails"], g["guardrails"])
+    # 不误伤：合规否定句里出现"概率"二字也应放行
+    g = nl.guard_answer("分数 0.85 是模型自报，不代表现实中的任何概率或正确率。",
+                        trace_v, "画面清晰吗")
+    check("★ 合规否定句不误伤", g["guardrails"] == [], g["guardrails"])
+
     conn.close()
 
     print("\n" + "=" * 60)

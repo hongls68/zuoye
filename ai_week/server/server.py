@@ -138,6 +138,25 @@ except Exception as _nl_err:              # noqa: BLE001
     nl_agent = None
     NL_IMPORT_ERR = "%s: %s" % (type(_nl_err).__name__, _nl_err)
 
+# ---- 第7/10/11/12周：交互增量（画面可用性 / 多源状态 / 上下文 / 提醒偏好）----
+# 同样用 try/except 包住：这批功能依赖 PIL 与新建表，
+# 缺任何一样都不该让已经跑通的前五周服务起不来。
+try:
+    import interaction                    # noqa: E402
+    INTERACTION_IMPORT_ERR = None
+except Exception as _ia_err:              # noqa: BLE001
+    interaction = None
+    INTERACTION_IMPORT_ERR = "%s: %s" % (type(_ia_err).__name__, _ia_err)
+
+# ---- 第8/9周：视觉推理 + 主动询问 ----
+try:
+    import vision                         # noqa: E402
+    import askprompt                      # noqa: E402
+    VISION_IMPORT_ERR = None
+except Exception as _vi_err:              # noqa: BLE001
+    vision = askprompt = None
+    VISION_IMPORT_ERR = "%s: %s" % (type(_vi_err).__name__, _vi_err)
+
 # ---- 第2周：指令通道的时间参数 ----
 DEFAULT_TTL_S = 120                # 指令有效期：这么久没人取走 -> EXPIRED
 EXEC_TIMEOUT_S = 120               # 已取走但这么久没回传观测 -> TIMEOUT
@@ -545,6 +564,21 @@ def init_db() -> None:
         conn.commit()
     finally:
         conn.close()
+    # 第7/10/11/12周的新表：幂等建表 + 旧库补列。
+    # 放在 init_db 最后，出错同样由启动流程暴露，不静默。
+    if interaction is not None:
+        conn = get_db()
+        try:
+            interaction.init_tables(conn)
+        finally:
+            conn.close()
+    if vision is not None and askprompt is not None:
+        conn = get_db()
+        try:
+            vision.init_tables(conn)
+            askprompt.init_tables(conn)
+        finally:
+            conn.close()
 
 
 def row_to_dict(row: sqlite3.Row) -> dict:
@@ -1150,6 +1184,22 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_waveform_get(q)
         elif path == "/api/attitude":
             self._handle_attitude(q)
+        elif path == "/api/frame/quality":
+            self._handle_frame_quality(q)
+        elif path == "/api/source-states":
+            self._handle_source_states(q)
+        elif path == "/api/context":
+            self._handle_context_get(q)
+        elif path == "/api/preferences":
+            self._handle_preferences_get(q)
+        elif path == "/api/preference/history":
+            self._handle_pref_history(q)
+        elif path == "/api/reminder/stats":
+            self._handle_reminder_stats(q)
+        elif path == "/api/vision/results":
+            self._handle_vision_results(q)
+        elif path == "/api/ask/prompts":
+            self._handle_ask_prompts(q)
         else:
             self._send_json({"error": "not found"}, 404)
 
@@ -1307,6 +1357,13 @@ class Handler(BaseHTTPRequestHandler):
         # 画廊要用的派生信息：哈希（永久留痕）、字节数、分辨率、来源。
         digest = sha256_hex(data)
         width, height = jpeg_size(data)
+        # 第7周：区分「采集成功」与「画面可用」。
+        # ★ 读文件必须在锁外 —— save_frame 已经把文件写好了，这里只读不写，
+        #   但 Image.open 仍是文件 IO，绝不能挪到下面的 with _db_lock 里。
+        usability = assessment = None
+        if interaction is not None:
+            assessment = interaction.assess_jpeg(os.path.join(SNAP_DIR, fname))
+            usability = assessment
         if not source:
             # 没显式声明就按有无 request_id 推断：带 request_id 一定是网页点出来的。
             source = "web_manual" if request_id else "periodic"
@@ -1317,13 +1374,21 @@ class Handler(BaseHTTPRequestHandler):
                     "INSERT INTO frames(device_id, ts_server, filename, bytes, "
                     "request_id, capture_ts, boot_id, seq, ts_device, "
                     "sha256, size_bytes, width, height, source, "
-                    "buffered_us, backlog_dropped) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "buffered_us, backlog_dropped, "
+                    "luma_mean, luma_std, usability, usability_reason, "
+                    "source_kind, assessed_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (device_id or None, ts, fname, len(data),
                      request_id or None, capture_ts or None,
                      boot_id or None, seq, ts_device or None,
                      digest, len(data), width, height, source,
-                     buffered_us, backlog_dropped),
+                     buffered_us, backlog_dropped,
+                     assessment["luma_mean"] if assessment else None,
+                     assessment["luma_std"] if assessment else None,
+                     assessment["usability"] if assessment else None,
+                     assessment["reason"] if assessment else None,
+                     interaction.SOURCE_LIVE if assessment else None,
+                     ts if assessment else None),
                 )
                 conn.commit()
                 frame_id = cur.lastrowid
@@ -1342,7 +1407,11 @@ class Handler(BaseHTTPRequestHandler):
                 "sha256": digest, "width": width, "height": height,
                 "source": source,
                 "request_id": request_id or None,
-                "evidence": verdict}
+                "evidence": verdict,
+                "usability": ({"state": assessment["usability"],
+                               "reason": assessment["reason"],
+                               "note": "采集成功≠画面可用；阈值待真实样张校准"}
+                              if assessment else None)}
         if source == FRAME_SOURCE_BACKLOG:
             resp["backlog"] = {
                 "buffered_us": buffered_us,
@@ -1457,6 +1526,12 @@ class Handler(BaseHTTPRequestHandler):
                     "buffered_s": (round(buffered_us / 1e6, 1)
                                    if buffered_us is not None else None),
                     "backlog_dropped": r["backlog_dropped"],
+                    # 第7周：采集成功≠画面可用（单独一章，别混进 command_state）
+                    "usability": r["usability"] if "usability" in r.keys() else None,
+                    "usability_reason": (r["usability_reason"]
+                                         if "usability_reason" in r.keys() else None),
+                    "source_kind": (r["source_kind"] or ("live" if src != "backlog" else "live")
+                                    if "source_kind" in r.keys() else "live"),
                 })
             stat = conn.execute(
                 "SELECT COUNT(*) AS total, "
@@ -2271,6 +2346,300 @@ class Handler(BaseHTTPRequestHandler):
         out["server_now"] = now_iso()
         self._send_json({"ok": True, "attitude": out, "server_now": out["server_now"]}, 200)
 
+    # ---------- 第7/10/11/12周：交互增量 ----------
+    def _ia_guard(self) -> bool:
+        """这批接口依赖 interaction 模块。不可用时回 503 并说清原因。"""
+        if interaction is None:
+            self._send_json({"error": "交互功能不可用",
+                             "detail": INTERACTION_IMPORT_ERR or "模块未加载"}, 503)
+            return False
+        return True
+
+    def _handle_frame_quality(self, q: dict) -> None:
+        if not self._ia_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        try:
+            limit = int((q.get("limit") or ["50"])[0])
+        except ValueError:
+            limit = 50
+        conn = get_db()
+        try:
+            items = interaction.list_frame_quality(conn, device_id or None, limit)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "device_id": device_id or None,
+                         "items": items, "count": len(items),
+                         "threshold_note": interaction.USABILITY_CALIB_NOTE}, 200)
+
+    def _handle_source_states(self, q: dict) -> None:
+        if not self._ia_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        conn = get_db()
+        try:
+            out = interaction.source_states(conn, device_id or None)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "states": out}, 200)
+
+    def _handle_context_get(self, q: dict) -> None:
+        """GET 只读：返回最近一次上下文快照；没有就实时构建一次并保存。"""
+        if not self._ia_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        conn = get_db()
+        try:
+            out = interaction.build_context(conn, device_id or None)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "context": out}, 200)
+
+    def _handle_context_build(self) -> None:
+        """POST：显式构建一次上下文快照（可带 task_id）。"""
+        if not self._ia_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        conn = get_db()
+        try:
+            out = interaction.build_context(conn, body.get("device_id") or None,
+                                            body.get("task_id") or None)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "context": out}, 201)
+
+    def _handle_reminder_fire(self) -> None:
+        if not self._ia_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        etype = (body.get("event_type") or "").strip()
+        if not etype:
+            self._send_json({"error": "event_type 必填"}, 400)
+            return
+        # source 必须是 live/replay/synthetic 之一（课程接口要求）
+        source_kind = body.get("source_kind") or interaction.SOURCE_LIVE
+        if source_kind not in interaction.SOURCES:
+            self._send_json({"error": "source_kind 必须是 %s" % ", ".join(interaction.SOURCES)},
+                            400)
+            return
+        conn = get_db()
+        try:
+            out = interaction.fire_reminder(
+                conn, body.get("device_id") or None, etype,
+                source_id=body.get("source_id"), message=body.get("message"),
+                priority=body.get("priority") or interaction.PRIORITY_NORMAL,
+                trigger_basis=body.get("trigger_basis") or "网页手动触发",
+                dedup_window_s=int(body.get("dedup_window_s") or 300),
+            )
+            out["source_kind"] = source_kind
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "reminder": out}, 200)
+
+    def _handle_reminder_feedback(self) -> None:
+        if not self._ia_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        action = (body.get("action") or "").strip()
+        etype = (body.get("event_type") or "").strip()
+        if not action or not etype:
+            self._send_json({"error": "action 与 event_type 都必填"}, 400)
+            return
+        conn = get_db()
+        try:
+            out = interaction.apply_feedback(
+                conn, body.get("device_id") or None, etype, action,
+                reason=body.get("reason"))
+        except ValueError as e:
+            self._send_json({"error": str(e)}, 400)
+            return
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "feedback": out}, 200)
+
+    def _handle_preferences_get(self) -> None:
+        if not self._ia_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        include_revoked = (q.get("include_revoked") or [""])[0] in ("1", "true")
+        conn = get_db()
+        try:
+            items = interaction.list_preferences(conn, device_id or None,
+                                                 include_revoked)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "preferences": items, "count": len(items),
+                         "note": "显式偏好，非在线学习；撤销的行保留可回退"}, 200)
+
+    def _handle_pref_history(self, q: dict) -> None:
+        if not self._ia_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        conn = get_db()
+        try:
+            items = interaction.preference_history(conn, device_id or None)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "history": items, "count": len(items)}, 200)
+
+    def _handle_preference_reset(self) -> None:
+        if not self._ia_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        conn = get_db()
+        try:
+            out = interaction.apply_feedback(
+                conn, body.get("device_id") or None,
+                body.get("event_type") or "all", "reset",
+                reason=body.get("reason") or "网页恢复默认")
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "reset": out}, 200)
+
+    def _handle_reminder_stats(self, q: dict) -> None:
+        if not self._ia_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        etype = (q.get("event_type") or [""])[0]
+        conn = get_db()
+        try:
+            out = interaction.reminder_stats(conn, device_id or None, etype or None)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "stats": out}, 200)
+
+    def _vision_guard(self) -> bool:
+        if vision is None or askprompt is None:
+            self._send_json({"error": "视觉功能不可用",
+                             "detail": VISION_IMPORT_ERR or "模块未加载"}, 503)
+            return False
+        return True
+
+    def _handle_vision_results(self, q: dict) -> None:
+        if not self._vision_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        try:
+            limit = int((q.get("limit") or ["50"])[0])
+        except ValueError:
+            limit = 50
+        conn = get_db()
+        try:
+            items = vision.list_results(conn, device_id or None, limit)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "results": items, "count": len(items),
+                         "model": vision.OLLAMA_MODEL}, 200)
+
+    def _handle_vision_infer(self) -> None:
+        if not self._vision_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        try:
+            fid = int(body.get("frame_id"))
+        except (TypeError, ValueError):
+            self._send_json({"error": "frame_id 必须是整数"}, 400)
+            return
+        # SNAP_DIR 传给 vision 模块，让它能找到原图（走环境变量，避免循环 import）
+        os.environ["SNAP_DIR"] = SNAP_DIR
+        conn = get_db()
+        try:
+            out = vision.infer_frame(conn, fid,
+                                     model=body.get("model") or vision.OLLAMA_MODEL)
+        finally:
+            conn.close()
+        if not out.get("ok"):
+            self._send_json({"ok": False, "error": out.get("error")}, 502)
+            return
+        # 第9周：推理出来 LOW/UNKNOWN 自动触发一次主动询问
+        prompt = None
+        if out["infer_state"] in askprompt.TRIGGER_STATES:
+            conn = get_db()
+            try:
+                prompt = askprompt.create_from_vision(conn, out["result_id"])
+            finally:
+                conn.close()
+        self._send_json({"ok": True, "result": out, "prompt": prompt}, 200)
+
+    def _handle_vision_correct(self) -> None:
+        if not self._vision_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        try:
+            rid = int(body.get("result_id"))
+        except (TypeError, ValueError):
+            self._send_json({"error": "result_id 必须是整数"}, 400)
+            return
+        conn = get_db()
+        try:
+            out = vision.apply_correction(conn, rid, body.get("label") or "",
+                                          body.get("reason"))
+        finally:
+            conn.close()
+        if not out.get("ok"):
+            self._send_json(out, 400)
+            return
+        self._send_json({"ok": True, "correction": out}, 200)
+
+    def _handle_ask_prompts(self, q: dict) -> None:
+        if not self._vision_guard():
+            return
+        device_id = (q.get("device_id") or [""])[0]
+        conn = get_db()
+        try:
+            items = askprompt.list_prompts(conn, device_id or None)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "prompts": items, "count": len(items),
+                         "cooldown_s": askprompt.COOLDOWN_S}, 200)
+
+    def _handle_ask_prompt_trigger(self) -> None:
+        if not self._vision_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        try:
+            rid = int(body.get("result_id"))
+        except (TypeError, ValueError):
+            self._send_json({"error": "result_id 必须是整数"}, 400)
+            return
+        conn = get_db()
+        try:
+            out = askprompt.create_from_vision(conn, rid)
+        finally:
+            conn.close()
+        self._send_json({"ok": True, "prompt": out}, 200)
+
+    def _handle_ask_prompt_answer(self) -> None:
+        if not self._vision_guard():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        conn = get_db()
+        try:
+            out = askprompt.answer_prompt(conn, body.get("prompt_id") or "",
+                                          body.get("action") or "")
+        finally:
+            conn.close()
+        if not out.get("ok"):
+            self._send_json(out, 400)
+            return
+        self._send_json({"ok": True, "answer": out}, 200)
+
     # ---------- POST ----------
     def do_POST(self):
         try:
@@ -2305,6 +2674,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/waveform":
             self._handle_waveform_post()
+            return
+        if path == "/api/context":
+            self._handle_context_build()
+            return
+        if path == "/api/reminder/fire":
+            self._handle_reminder_fire()
+            return
+        if path == "/api/reminder/feedback":
+            self._handle_reminder_feedback()
+            return
+        if path == "/api/preference/reset":
+            self._handle_preference_reset()
+            return
+        if path == "/api/vision/infer":
+            self._handle_vision_infer()
+            return
+        if path == "/api/vision/correct":
+            self._handle_vision_correct()
+            return
+        if path == "/api/ask/prompt/trigger":
+            self._handle_ask_prompt_trigger()
+            return
+        if path == "/api/ask/prompt/answer":
+            self._handle_ask_prompt_answer()
             return
         if path != "/api/ingest":
             self._send_json({"error": "not found"}, 404)

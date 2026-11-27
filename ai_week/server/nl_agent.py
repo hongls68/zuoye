@@ -670,6 +670,55 @@ def t_request_capture(conn, device_id=None, reason=None, **_):
                reason=reason, assumed_device=chk.get("assumed", False))
 
 
+# ---- 第10/11/8周：多源状态 / 上下文 / 视觉结果（全是只读） ----
+# 延迟 import：nl_agent 单独跑自测时，interaction/vision 依赖 PIL，
+# 缺了不该让第4周问答整体不可用。
+def t_get_source_states(conn, device_id=None, **_):
+    try:
+        import interaction as ia
+    except Exception as e:  # noqa: BLE001
+        return _err("get_source_states", "多源状态模块不可用：%s" % e)
+    chk = _check_device(conn, device_id) if device_id else {"ok": True, "device_id": None}
+    if not chk.get("ok"):
+        return _err("get_source_states", chk.get("message") or "设备不合法")
+    out = ia.source_states(conn, chk.get("device_id"))
+    return _ok("interaction.source_states", out["sources"],
+               time=out["as_of"], state="multi_source",
+               clock_for_age=out.get("clock_for_age"),
+               note="四态：未尝试/失败/成功/陈旧。年龄用服务钟算，"
+                    "板端时间只作参考；无定位硬件写不可用、不写故障、不补坐标。")
+
+
+def t_get_context(conn, device_id=None, **_):
+    try:
+        import interaction as ia
+    except Exception as e:  # noqa: BLE001
+        return _err("get_context", "上下文模块不可用：%s" % e)
+    out = ia.build_context(conn, device_id or None)
+    L = out["layers"]
+    return _ok("interaction.build_context",
+               {"rule_version": out["rule_version"],
+                "pending_items": out["pending_items"],
+                "observations": L["observation"],
+                "derived": L["derived"],
+                "decision": L["decision"]},
+               time=out["as_of"], state=L["decision"]["answer_state"],
+               note="三层分开：观测不解释、派生不作事实断言、决策不越界。"
+                    "未知项保留为待确认，不许猜。")
+
+
+def t_get_vision_results(conn, device_id=None, limit=None, **_):
+    try:
+        import vision as vi
+    except Exception as e:  # noqa: BLE001
+        return _err("get_vision_results", "视觉模块不可用：%s" % e)
+    rows = vi.list_results(conn, device_id or None, int(limit or 20))
+    return _ok("vision.vision_results", rows, time=rows[0]["created_at"] if rows else None,
+               state=rows[0]["infer_state"] if rows else "empty",
+               note="score 是模型自报、未校准，不表示现实概率或正确率；"
+                    "只判断画面可用性，不识别内容、不推断位置或人身安全。")
+
+
 TOOLS = {
     "list_devices":        t_list_devices,
     "get_latest_reading":  t_get_latest_reading,
@@ -680,6 +729,10 @@ TOOLS = {
     # ↓ 第 5 周数据（姿态/波形）—— 全是只读，不新增任何"写"能力
     "get_attitude":        t_get_attitude,
     "query_waveform":      t_query_waveform,
+    # ↓ 第 10/11/8 周 —— 同样只读
+    "get_source_states":   t_get_source_states,
+    "get_context":         t_get_context,
+    "get_vision_results":  t_get_vision_results,
     "request_capture":     t_request_capture,
 }
 
@@ -756,6 +809,30 @@ TOOL_SPECS = [
             "device_id": {"type": "string"},
             "limit": {"type": "integer", "description": "取最近几批，上限 200"},
             "since": {"type": "string", "description": "时间范围，如 10m / 2h / 3d"}},
+            "required": []}}},
+    {"type": "function", "function": {
+        "name": "get_source_states",
+        "description": "读取各数据源（惯性/图像/网络/定位）的独立状态与数据年龄："
+                       "NOT_ATTEMPTED/FAILED/SUCCESS/STALE。年龄用服务端时钟算，"
+                       "板端时间只作参考。无定位硬件会写 NOT_AVAILABLE，不是失败，也没有坐标。"
+                       "只读，不触发新采集。",
+        "parameters": {"type": "object", "properties": {
+            "device_id": {"type": "string"}}, "required": []}}},
+    {"type": "function", "function": {
+        "name": "get_context",
+        "description": "按多源证据组织一次交互上下文：返回原始观测、派生状态、交互决策三层，"
+                       "以及需要用户确认的项目和规则版本。只读。"
+                       "★ 待确认项必须如实告诉用户并反问，不许替用户做决定。",
+        "parameters": {"type": "object", "properties": {
+            "device_id": {"type": "string"}}, "required": []}}},
+    {"type": "function", "function": {
+        "name": "get_vision_results",
+        "description": "读取已有的视觉推理结果（标签、分数、分数类型、模型版本、"
+                       "推理状态、人工纠正）。只读，不触发新推理。"
+                       "★ score 是模型自报且未校准的把握值，不是现实概率或正确率；"
+                       "只判断画面可用性，不识别画面内容，不推断精确位置或人身安全。",
+        "parameters": {"type": "object", "properties": {
+            "device_id": {"type": "string"}, "limit": {"type": "integer"}},
             "required": []}}},
     {"type": "function", "function": {
         "name": "request_capture",
@@ -873,6 +950,23 @@ SYSTEM_PROMPT = """你是一台开发板数据服务的**运行时问答助手**
   · `backlog_dropped` 大于 0 表示：存这一帧的时候，队列已经因为满了而丢掉了
     更老的若干帧。这是"断网太久、Flash 装不下"的如实记录，要如实说出来，
     不要含糊成"数据完整"。
+
+【铁律八：多源状态、上下文与视觉结果】
+  · 用户问"现在可靠的信息是什么""数据旧不旧""板子还有没有在传" → 调 get_source_states。
+    四种状态要说准：NOT_ATTEMPTED=没试过；FAILED=试了失败；SUCCESS=成功且新鲜；
+    STALE=采到过但陈旧。**STALE 不是失败**，要说出"上次成功是多久以前"。
+    年龄由服务端时钟算；板端报的时间只作参考。定位源写 NOT_AVAILABLE 时，
+    如实说"本板无定位模块"，不许说"定位失败"，更不许编一个坐标。
+  · 用户问"综合来看怎么回事""还需要确认什么" → 调 get_context。
+    严格按三层说：观测层只陈述、派生层按规则算、决策层给建议。
+    返回的 pending_items 必须如实转达并反问用户，不许替用户选。
+    派生层带 rule_version，回答时一并说出规则版本。
+  · 用户问"视觉判断结果是什么""画面清晰吗" → 调 get_vision_results。
+    ★ score 是模型自报、**未经校准**的把握值：
+      ✗ 不许说"有 XX% 概率"、"正确率 XX%"、"现实中有 XX% 可能"；
+      ✓ 只能说"模型给的分数是 0.xx（模型自报，未校准）"。
+    场景类别**不许**转换成精确位置，也不许转成"有人/有危险"这类人身安全判断。
+    模型输出 low confidence / unknown 时，如实说不确定，建议重拍或人工确认。
 
 【表达要求】
   用中文回答，简短、直给。先说结论，再给来源/时间/状态。
@@ -1087,6 +1181,30 @@ def guard_answer(answer: str, trace, question: str) -> dict:
                 "这个自由度从数据里根本不存在，不是这次没采到。\n"
                 "能测的只有俯仰、横滚和合加速度；用它们回答时要**明说**航向不可测。\n\n"
                 "（模型原话里这句话被拦下了：%s）" % yaw_sent) + "\n\n" + text
+
+    # ⑤ ★ 把模型分数说成现实概率/正确率（第8周当堂验证明确禁止）
+    #    只拦"XX% 概率/正确率/可能"这种**把分数当现实度量**的句式；
+    #    "不代表任何概率"这类合规否定句不误伤（用否定词表排除）。
+    score_violation = False
+    hit_score = ""
+    for sent in re.split(r"[。！？\n]", text):
+        s = sent.strip()
+        if not s:
+            continue
+        if any(d in s for d in ("不代表", "不等于", "不是", "不表示", "未经校准", "未校准")):
+            continue
+        # 两种语序都要抓：数字在前（"85% 的概率"）和概率词在前（"可能性是 85%"）
+        if (re.search(r"\d+(?:\.\d+)?\s*%.*(?:概率|正确率|可能|准确率)", s)
+                or re.search(r"(?:概率|正确率|可能|准确率)[^\n。！？]{0,6}?\d+(?:\.\d+)?\s*%", s)):
+            score_violation, hit_score = True, s
+            break
+    if score_violation:
+        flags.append("score_as_probability")
+        text = ("【更正】模型分数是自己报的、未经校准的把握值，"
+                "不能写成现实中的概率或正确率。\n"
+                "准确说法：模型给出的分数是 0.xx（模型自报，未校准），"
+                "只能作为模型自己的判断参考；场景类别不推导精确位置或人身安全判断。\n\n"
+                "（模型原话里这句话被拦下了：%s）" % hit_score) + "\n\n" + text
 
     return {"text": text, "guardrails": flags}
 
