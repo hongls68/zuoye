@@ -361,6 +361,21 @@ static void drain_body(esp_http_client_handle_t client)
     }
 }
 
+/* ★ 与 main.c::fetch_headers_ok 同一个理由（那边是 static，这里要自己来一份）：
+ *   esp_http_client_fetch_headers() 返回 int64_t —— 正数是响应体长度，负数才是错。
+ *   写成 `if (err == ESP_OK)` 永远为假，于是"服务端已收下并 201、板子却报发送失败"。
+ *   2026-12-04 真机复现：help_events 里 server_state=RECEIVED，
+ *   而串口打「求助请求失败: ERROR」「LED 急闪」—— 就是这一行没修。
+ *   只把**负数**当失败，其余一律算成功。 */
+static esp_err_t help_fetch_headers_ok(esp_http_client_handle_t client)
+{
+    int64_t n = esp_http_client_fetch_headers(client);
+    if (n < 0) {
+        return (esp_err_t)n;
+    }
+    return ESP_OK;
+}
+
 /* 把 JSON 一次性 POST 出去，返回 HTTP 状态码（<0 表示失败）。 */
 static int http_post_json(const char *url, const char *payload)
 {
@@ -378,7 +393,7 @@ static int http_post_json(const char *url, const char *payload)
     esp_err_t err = esp_http_client_open(client, strlen(payload));
     if (err == ESP_OK) {
         if (esp_http_client_write(client, payload, strlen(payload)) >= 0) {
-            err = esp_http_client_fetch_headers(client);
+            err = help_fetch_headers_ok(client);
         } else {
             err = ESP_FAIL;
         }
@@ -458,11 +473,16 @@ static bool help_poll_viewer(void)
     if (client == NULL) {
         return false;
     }
-    char body[768];
+    /* ★ 2026-12-04 真机：服务端这条响应实际 1231 字节，原来只给 768 →
+     *   读到一半就截断，cJSON_Parse 失败，板子**永远不知道查看者已回应**，
+     *   只能一直轮询下去。现象是"网页显示已回应、板子灯还是常亮"。
+     *   留足余量并按实际长度校验，读满仍未结束就明确告警，不静默失败。 */
+    char body[2048];
     int rd = 0;
+    bool truncated = false;
     esp_err_t err = esp_http_client_open(client, 0);
     if (err == ESP_OK) {
-        err = esp_http_client_fetch_headers(client);
+        err = help_fetch_headers_ok(client);   /* ★ 同上：正数是长度不是错误码 */
     }
     if (err == ESP_OK && esp_http_client_get_status_code(client) == 200) {
         while (rd < (int)sizeof(body) - 1) {
@@ -471,6 +491,12 @@ static bool help_poll_viewer(void)
                 break;
             }
             rd += n;
+        }
+        /* 读满了缓冲区但还有数据 = 被截断，后面解析必然失败 —— 必须留痕 */
+        if (rd >= (int)sizeof(body) - 1) {
+            truncated = true;
+            ESP_LOGW(TAG, "轮询响应超过 %d 字节，已截断（JSON 可能解析失败）",
+                     (int)sizeof(body) - 1);
         }
     } else {
         /* ★ 非 200 也必须把响应体读干净再关连接。
@@ -485,6 +511,9 @@ static bool help_poll_viewer(void)
     bool changed = false;
     cJSON *root = cJSON_Parse(body);
     if (root == NULL) {
+        if (!truncated) {          /* 截断已经告警过，不再重复刷 */
+            ESP_LOGW(TAG, "轮询响应解析失败（%d 字节），本轮跳过", rd);
+        }
         return false;
     }
     cJSON *help = cJSON_GetObjectItem(root, "help");
