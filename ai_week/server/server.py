@@ -70,7 +70,8 @@ AI交互课 —— 传感器数据接收与存储服务
   ★ 核心原则：UPLOADED ≠ COMPLETED。
     收到一张图不代表它就是这次要的那张，必须通过三条证据校验才算完成：
       E1 请求贯穿   request_id 同时出现在 ①指令记录 ②设备回执 ③观测记录
-      E2 时序合理   观测的 capture_ts 必须晚于指令的 dispatched_at
+      E2 时序合理   采集时刻不能早于板端回执时刻太多（同一套板钟内部比，
+                    绝不拿板钟跟服务钟比绝对值 —— 真机板钟慢 1.8 秒会误判）
       E3 新鲜度单调 同一次开机（boot_id）内 seq 必须严格递增
 
 【第5周】传感器示波器：三轴波形 + 姿态孪生（对标参考产品的「传感器示波器」页）：
@@ -199,6 +200,11 @@ ST_COMPLETED = "COMPLETED"  # 三条证据校验通过
 ST_EXPIRED   = "EXPIRED"    # TTL 内无人取走
 ST_TIMEOUT   = "TIMEOUT"    # 已取走但超时未回传
 ST_FAILED    = "FAILED"     # 设备显式报错，或证据校验不通过
+
+# E2 判据：同一套板钟内，采集时刻不能比回执时刻早超过这个秒数。
+# 这是"抓帧→回执"的物理上界（真机实测约 0.18 秒），不是钟差容忍度 ——
+# 板钟整体偏快/偏慢都不影响，因为比的是同一套钟内部的两个时刻。
+E2_MAX_CAPTURE_BEFORE_ACK_S = 30
 
 # ---- 第3周：按键求助事件的三层状态 ----
 # 三层分别由三个不同的主体产生，**任何一层都不能替另一层作证**：
@@ -768,13 +774,30 @@ def verify_evidence(conn: sqlite3.Connection, cmd: sqlite3.Row,
     if (frame_row["request_id"] or "") != cmd["request_id"]:
         return False, "E1 不通过：观测未携带本次 request_id，无法关联到该请求"
 
-    # --- E2 时序合理：采集时刻必须晚于指令下发时刻 ---
+    # --- E2 时序合理：用板钟自己的回执时刻做基准，绝不把两套钟直接比 ---
+    # ★ 2026-12-04 真机撞到：板钟整体慢 1.8 秒（SNTP 没对上），capture_ts 早于
+    #   服务钟的 dispatched_at，旧写法把刚拍的新图判成"旧图冒充" → FAILED。
+    #   根因：capture_ts 是板钟，dispatched_at 是服务钟，两者不能比绝对值
+    #   （和第 3 周修的"时间线混钟"是同一条错误）。
+    #   修法：先比板钟内部的 capture_ts vs device_ts（同一套钟、同一台设备），
+    #   只在 device_ts 缺失时才退回服务钟判据。
     cap = frame_row["capture_ts"] or ""
-    if cmd["dispatched_at"] and cap and not cap.startswith("uptime+"):
-        if cap <= cmd["dispatched_at"]:
+    if cap and not cap.startswith("uptime+"):
+        dev_ts = cmd["device_ts"] or ""
+        if dev_ts and not dev_ts.startswith("uptime+"):
+            # 板钟内部：采集必须不早于回执时刻太多。
+            # 30 秒是"回执前后抓一帧"的物理上界，不是拍脑袋的钟差容忍度 ——
+            # 它限制的是 capture_ts 相对**同一套板钟**的偏移，与钟偏了多少无关。
+            cap_dt, dev_dt = parse_iso(cap), parse_iso(dev_ts)
+            if cap_dt and dev_dt and (dev_dt - cap_dt).total_seconds() > E2_MAX_CAPTURE_BEFORE_ACK_S:
+                return False, ("E2 不通过：采集时刻(%s) 比板端回执时刻(%s) 早超过 %d 秒，"
+                               "疑似把库里的旧图重新提交"
+                               % (cap, dev_ts, E2_MAX_CAPTURE_BEFORE_ACK_S))
+        elif cmd["dispatched_at"] and cap <= cmd["dispatched_at"]:
+            # 没有板端回执时刻可用时，退回服务钟判据（旧行为，保守）
             return False, ("E2 不通过：capture_ts(%s) 早于指令下发时刻(%s)，"
                            "疑似把库里的旧图重新提交" % (cap, cmd["dispatched_at"]))
-    # 注：设备未对时时 capture_ts 形如 "uptime+12.345s"，无法与服务器时间比较，
+    # 注：设备未对时时 capture_ts 形如 "uptime+12.345s"，无法与任何绝对时刻比较，
     # 此时 E2 自动跳过，由 E3 兜底 —— 这正是 boot_id + seq 存在的意义。
 
     # --- E3 新鲜度单调：同一次开机内 seq 必须严格递增 ---
@@ -1744,7 +1767,8 @@ class Handler(BaseHTTPRequestHandler):
         # 导致"网页查得到、问答查不到"这种莫名其妙的差异。
         nl_agent.DB_PATH = DB_PATH
         try:
-            res = nl_agent.ask(question)
+            res = nl_agent.ask(question,
+                               device_hint=str(data.get("device_id") or "").strip())
         except Exception as e:                              # noqa: BLE001
             traceback.print_exc()
             self._send_json({"error": "调用运行时模型失败：%s: %s"

@@ -107,9 +107,9 @@ def poll_command():
 
 
 def ack_command(request_id: str, seq: int = None, state: str = None,
-                boot_id: str = None):
+                boot_id: str = None, device_ts: str = None):
     body = {"request_id": request_id, "device_id": DEVICE,
-            "device_ts": now_iso(), "boot_id": boot_id or BOOT_ID,
+            "device_ts": device_ts or now_iso(), "boot_id": boot_id or BOOT_ID,
             "seq": next_seq() if seq is None else seq}
     if state:
         body["state"] = state
@@ -353,6 +353,39 @@ def scene_6_skewed_device_clock():
           % (cmd.get("uploaded_at"), cmd.get("capture_ts")))
 
 
+def scene_7_slow_device_clock():
+    """★ 真机 2026-12-04 撞到的 bug：板钟整体慢 1.8 秒。
+
+    场景 6 只测了板钟**偏快**（E2 只拦过去时刻，自然放行）。
+    但真机上 SNTP 偏慢时，capture_ts 会整体早于服务钟，
+    旧写法拿它跟服务钟的 dispatched_at 比 → 把刚拍的新图判成"旧图冒充"。
+    本场景把板钟放慢 2 秒（capture_ts 与 device_ts 仍是同一套钟、内部自洽），
+    钉住"钟偏不等于旧图"这条判据。
+    """
+    print("\n[场景7] 板钟整体偏慢 2 秒：内部自洽的新图必须放行")
+    boot7 = BOOT_ID + "-slow"
+    st, r = create_command()
+    rid = r["command"]["request_id"]
+    poll_command()
+    # ack 的 device_ts 也用慢钟 —— 板子整套钟都慢，不是某一帧单独慢
+    slow_now = datetime.now(TZ) - timedelta(seconds=2)
+    ack_command(rid, boot_id=boot7, device_ts=slow_now.isoformat(timespec="milliseconds"))
+    time.sleep(0.05)
+    # 采集比回执早 176ms（真机实测值），仍在同一套钟内自洽
+    cap = (slow_now + timedelta(milliseconds=176)).isoformat(timespec="milliseconds")
+    st, r = post_frame(rid, cap, boot_id=boot7)
+    ev = (r or {}).get("evidence") or {}
+    check("钟慢但内部自洽的新图能通过 E2",
+          st == 201 and ev.get("ok") is True, str(ev.get("reason")))
+    cmd = status_of(rid)
+    check("最终状态 COMPLETED（不是 FAILED）",
+          cmd and cmd["state"] == "COMPLETED",
+          cmd["state_label"] if cmd else "查不到")
+    check("失败原因不写『疑似旧图』",
+          bool(cmd) and "旧图" not in (cmd.get("fail_reason") or ""),
+          (cmd or {}).get("fail_reason") or "无")
+
+
 def main() -> int:
     print("=" * 64)
     print("第2周 远程采集指令 · 状态机自测")
@@ -367,7 +400,7 @@ def main() -> int:
 
     for scene in (scene_1_happy_path, scene_2_device_off,
                   scene_3_double_click, scene_4_stale_capture, scene_5_replay,
-                  scene_6_skewed_device_clock):
+                  scene_6_skewed_device_clock, scene_7_slow_device_clock):
         try:
             scene()
         except Exception as e:            # 单个场景异常不影响其余场景

@@ -1214,16 +1214,26 @@ def guard_answer(answer: str, trace, question: str) -> dict:
 # ============================================================
 
 def ask(question, model=OLLAMA_MODEL, base_url=OLLAMA_URL, conn=None,
-        max_turns=MAX_TURNS, think=False, verbose=False) -> dict:
-    """把一句自然语言变成工具调用，再把工具结果变成带证据的回答。"""
+        max_turns=MAX_TURNS, think=False, verbose=False,
+        device_hint=None) -> dict:
+    """把一句自然语言变成工具调用，再把工具结果变成带证据的回答。
+
+    device_hint 是调用方（网页/API）已经明确指定的设备号。模型**仍需**自己
+    判断是否使用，但知道它存在就不该再反问"你要查哪一台"。
+    ★ 不替模型填工具参数 —— 那是替它做决定，会破坏"歧义不猜"的约束。
+    """
     own_conn = conn is None
     if own_conn:
         conn = _open_conn()
     trace = []
     answer = ""
     try:
+        user_text = question
+        if device_hint:
+            user_text = ("（调用方已明确指定设备编号：%s。用户没有要求换设备时，"
+                         "不要再反问要查哪一台。）\n%s" % (device_hint, question))
         messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": question}]
+                    {"role": "user", "content": user_text}]
         for turn in range(max_turns):
             msg = _ollama_chat(messages, model=model, base_url=base_url,
                                think=think)
