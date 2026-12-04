@@ -167,6 +167,16 @@ except Exception as _vo_err:              # noqa: BLE001
     voice = None
     VOICE_IMPORT_ERR = "%s: %s" % (type(_vo_err).__name__, _vo_err)
 
+# ---- 第13周：目标端推理 + 本地/联网能力分层 ----
+# 目标端模型（onnxruntime）是可选依赖：缺了不影响前几周，只是"本地推理"能力不可用，
+# 由能力表如实标出来 —— 这本身就是本周要演示的"能力不可用提示"。
+try:
+    import edge                           # noqa: E402
+    EDGE_IMPORT_ERR = None
+except Exception as _edge_err:            # noqa: BLE001
+    edge = None
+    EDGE_IMPORT_ERR = "%s: %s" % (type(_edge_err).__name__, _edge_err)
+
 # ---- 第2周：指令通道的时间参数 ----
 DEFAULT_TTL_S = 120                # 指令有效期：这么久没人取走 -> EXPIRED
 EXEC_TIMEOUT_S = 120               # 已取走但这么久没回传观测 -> TIMEOUT
@@ -1230,6 +1240,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_reminder_stats(q)
         elif path == "/api/vision/results":
             self._handle_vision_results(q)
+        elif path == "/api/capabilities":
+            self._handle_capabilities()
+        elif path == "/api/edge/model":
+            self._handle_edge_model()
         elif path == "/api/voice/session":
             self._handle_voice_session(q)
         elif path == "/api/voice/audio":
@@ -1772,9 +1786,13 @@ class Handler(BaseHTTPRequestHandler):
         if len(question) > 500:
             self._send_json({"error": "问题太长了（上限 500 字）"}, 400)
             return
+        # ★ 第13周：联网语言增强不可用时**不整体报错**，改走本地基础反馈。
+        #   能答的照实答（读数/在线/姿态），答不了的明确说答不了 ——
+        #   "能力不可用提示 + 本地操作"就是这一条。
         if nl_agent is None:
-            self._send_json({"error": "运行时语言服务不可用",
-                             "detail": NL_IMPORT_ERR}, 503)
+            self._send_json(self._local_fallback(
+                str(data.get("device_id") or "").strip(),
+                "nl_agent 未加载：%s" % NL_IMPORT_ERR), 200)
             return
         # 让工具层用**本进程认准的**数据库，避免两边 DATA_DIR 不一致
         # 导致"网页查得到、问答查不到"这种莫名其妙的差异。
@@ -1784,13 +1802,122 @@ class Handler(BaseHTTPRequestHandler):
                                device_hint=str(data.get("device_id") or "").strip())
         except Exception as e:                              # noqa: BLE001
             traceback.print_exc()
-            self._send_json({"error": "调用运行时模型失败：%s: %s"
-                                      % (type(e).__name__, e)}, 502)
+            # 语言增强挂了 → 退回本地基础反馈，而不是给用户一个 502 空白
+            self._send_json(self._local_fallback(
+                str(data.get("device_id") or "").strip(),
+                "调用语言模型失败：%s: %s" % (type(e).__name__, e)), 200)
             return
         print("[%s] 自然语言问答：%r → 工具 %d 次，守卫 %s"
               % (now_iso(), question[:40], len(res.get("tool_calls") or []),
                  res.get("guardrails") or "未触发"), flush=True)
         self._send_json(res, 200)
+
+    def _local_fallback(self, device_id: str, reason: str) -> dict:
+        """联网语言增强不可用时的**本地基础反馈**（第13周）。
+
+        ★ 不编造答案：只给规则能直接算出的事实（最新读数/在线/粗姿态），
+          并明确告诉用户"增强不可用、需要推理的问题暂时答不了"。
+        """
+        if edge is None:
+            return {"ok": False, "enhanced": False,
+                    "error": "本地反馈也不可用：%s" % EDGE_IMPORT_ERR,
+                    "hint": "联网语言增强与本地规则都不可用，请检查服务端模块"}
+        conn = get_db()
+        try:
+            fb = edge.local_basic_feedback(conn, device_id or None)
+        finally:
+            conn.close()
+        fb["enhanced"] = False
+        fb["enhance_unavailable_reason"] = reason
+        fb["hint"] = ("联网语言增强当前不可用（%s）。下面是本地规则能直接给的事实；"
+                      "需要推理、追问或多轮上下文的问题，请稍后重试。" % reason)
+        # 给页面一个可直接渲染的 answer 文本，但标明它来自本地规则
+        lines = []
+        for it in fb.get("items") or []:
+            if it["key"] == "latest_reading":
+                v = it["value"]
+                lines.append("最新读数（%s，%s）：ax=%.3f ay=%.3f az=%.3f g，"
+                             "合加速度 %.3f g"
+                             % (it["device_id"], it["time"], v["ax"], v["ay"],
+                                v["az"], v["magnitude_g"]))
+            elif it["key"] == "posture_coarse":
+                lines.append("粗判姿态：%s（%s）" % (it["value"], it["note"]))
+        fb["answer"] = ("【本地规则反馈，非语言模型】\n" + "\n".join(lines)
+                        if lines else "【本地规则反馈】库里暂时没有可用的读数。")
+        fb["source"] = "server:local_rules"
+        fb["run_location"] = "server"
+        return fb
+
+    # ---------- 第13周：目标端推理 + 能力分层 ----------
+    def _edge_guard(self) -> bool:
+        if edge is None:
+            self._send_json({"error": "目标端推理模块未加载",
+                             "detail": EDGE_IMPORT_ERR}, 503)
+            return False
+        return True
+
+    def _ollama_state(self):
+        """探测联网语言增强是否可用。探不到就说探不到，不假设它好着。"""
+        if nl_agent is None:
+            return False, None
+        try:
+            info = nl_agent.model_available()
+            return bool(info.get("ok")), info.get("model")
+        except Exception:                                   # noqa: BLE001
+            return False, None
+
+    def _handle_capabilities(self) -> None:
+        if not self._edge_guard():
+            return
+        ok, model = self._ollama_state()
+        conn = get_db()
+        try:
+            out = edge.capabilities(conn, ollama_ok=ok, ollama_model=model)
+        finally:
+            conn.close()
+        out["server_now"] = now_iso()
+        # 板子是否在线，让能力表能说清"设备端现在能不能用"
+        try:
+            conn = get_db()
+            try:
+                row = conn.execute(
+                    "SELECT MAX(ts_server) AS t FROM readings").fetchone()
+            finally:
+                conn.close()
+            out["device_last_seen"] = row["t"] if row else None
+        except Exception:                                   # noqa: BLE001
+            out["device_last_seen"] = None
+        self._send_json(out, 200)
+
+    def _handle_edge_model(self) -> None:
+        if not self._edge_guard():
+            return
+        self._send_json(edge.model_info(), 200)
+
+    def _handle_edge_infer(self) -> None:
+        """目标端推理：一段标量序列 → sin 形状匹配 + 真实耗时。
+
+        ★ 只做形状匹配，不识别动作、不推断危险（课程禁止的推断跳跃）。
+        """
+        if not self._edge_guard():
+            return
+        data = self._read_json_body()
+        if data is None:
+            return
+        vals = data.get("values")
+        if not isinstance(vals, list):
+            self._send_json({"error": "values 必须是数字数组"}, 400)
+            return
+        if len(vals) > 512:
+            self._send_json({"error": "一次最多 512 个点"}, 400)
+            return
+        out = edge.infer_series(vals)
+        if not out.get("ok"):
+            # 能力不可用 / 输入不合法 → 200 + 明确原因，让页面能显示"不可用"
+            self._send_json(out, 200)
+            return
+        out["source"] = "edge_host:models/sin_model.onnx"
+        self._send_json(out, 200)
 
     # ---------- 第5/6周：语音输入 → 文本任务 → 语音输出 ----------
     def _voice_guard(self) -> bool:
@@ -2855,6 +2982,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/ask":
             self._handle_ask()
+            return
+        if path == "/api/edge/infer":
+            self._handle_edge_infer()
             return
         if path == "/api/voice/turn":
             self._handle_voice_turn()

@@ -215,6 +215,21 @@
   .voice .vlog .va { color: var(--txt); margin-top: 4px; white-space: pre-wrap; }
   .voice .vlog .vnote { color: var(--dim); font-size: 11px; margin-top: 5px; }
   .voice audio { width: 100%; max-width: 420px; margin-top: 8px; }
+
+  /* ===== 第13周：运行位置清单 + 本地/联网能力表 ===== */
+  .edge { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; }
+  .edge .label { color: var(--dim); font-size: 12px; margin-bottom: 10px; }
+  .edge table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .edge th, .edge td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .edge th { color: var(--dim); font-weight: 600; }
+  .edge .loc { font-family: ui-monospace, monospace; font-size: 11px; }
+  .edge .yes { color: #16a34a; }
+  .edge .no { color: #b91c1c; }
+  .edge .unknown { color: var(--dim); }
+  .edge .vrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .edge button { cursor: pointer; background: #334155; color: #fff; border: none; border-radius: 7px; padding: 7px 13px; font-size: 12px; }
+  .edge .result { margin-top: 10px; font-size: 12px; line-height: 1.8; }
+  .edge .result .k { color: var(--dim); }
   .qa .note { font-size: 11px; color: var(--dim); margin-top: 8px; }
 
   /* ---- 传感器示波器：三轴波形 + 姿态孪生（对标参考产品同名页）---- */
@@ -414,6 +429,29 @@
       本板无陀螺仪/磁力计，航向在原理上不可测。模型若报 0° 或用俯仰/横滚顶上，
       出口守卫同样会拦下（标记 <span class="code">yaw_fabricated</span>）并改成原理说明。
       <b>「不可测」和「没采到」是两件事</b>，页面和回答都要分清楚。
+    </div>
+  </section>
+
+  <section class="edge">
+    <div class="label">目标端推理与联网服务 · 三层运行位置 + 本地/联网能力表（第13周）</div>
+    <table>
+      <thead><tr><th>能力</th><th>运行位置</th><th>可用</th><th>耗时 / 依赖</th></tr></thead>
+      <tbody id="edgeCaps"><tr><td colspan="4" class="k">读取能力表…</td></tr></tbody>
+    </table>
+    <div class="vrow">
+      <button id="edgeInfer">用板子最近 64 点波形做一次目标端推理</button>
+      <span class="code" id="edgeModelState">—</span>
+    </div>
+    <div class="result" id="edgeResult"></div>
+    <div class="camnote" style="margin-top:10px">
+      <b>三层分工</b>：<span class="loc">device</span> = ESP32-S3-EYE（采集 + 断网也能亮的 LED 反馈）；
+      <span class="loc">edge_host</span> = 本机（ONNX 小模型 ≈0.1ms/点，Ollama 语言增强 ≈30~40s/次）；
+      <span class="loc">server</span> = 本机 <span class="code">server.py</span>（存储 / 路由 / 规则）。<br>
+      ★ <b>联网语言增强不可用时</b>，<span class="code">/api/ask</span> 自动退回本地规则反馈
+      （读数/在线/粗姿态），并明确标 <span class="code">enhanced=false</span> 和不可用原因 ——
+      不重建另一套平台，也不拿空回复糊弄。<br>
+      ★ 目标端模型训练目标是 <span class="code">sin(x)</span>，这里只做<b>周期形状匹配</b>，
+      不识别动作、不推断人身安全。
     </div>
   </section>
 
@@ -1217,6 +1255,62 @@
     b.addEventListener('click', function () { askQuestion(b.getAttribute('data-q')); });
   });
   askHealth();
+
+  // ================= 第13周：目标端推理 + 能力分层 =================
+  (function () {
+    var tbody = el('edgeCaps'), result = el('edgeResult'), hint = el('edgeModelState');
+    function esc2(s) { return String(s == null ? '—' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    fetch('/api/capabilities').then(function (r) { return r.json(); }).then(function (d) {
+      var rows = (d.capabilities || []).map(function (c) {
+        var a = c.available;
+        var cls = a === true ? 'yes' : (a === false ? 'no' : 'unknown');
+        var txt = a === true ? '可用' : (a === false ? '不可用' : '按板子状态');
+        var extra = c.latency || c.dependency || '';
+        if (c.reason) extra += ' · ' + c.reason;
+        return '<tr><td>' + esc2(c.capability) + '</td>' +
+               '<td class="loc">' + esc2(c.run_location) + '</td>' +
+               '<td class="' + cls + '">' + txt + '</td>' +
+               '<td>' + esc2(extra) + '</td></tr>';
+      }).join('');
+      tbody.innerHTML = rows || '<tr><td colspan="4">能力表读取失败</td></tr>';
+      hint.textContent = '板子最后上报 ' + esc2(d.device_last_seen || '无');
+    }).catch(function (e) {
+      tbody.innerHTML = '<tr><td colspan="4">能力表读取失败：' + esc2(e.message) + '</td></tr>';
+    });
+
+    el('edgeInfer').addEventListener('click', function () {
+      result.innerHTML = '<span class="k">取板子波形中…</span>';
+      fetch('/api/waveform?device_id=s3eye-group01&batches=1')
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var arr = (d.series && (d.series.ax || d.series.accel_x)) || [];
+          if (arr.length < 4) {
+            result.innerHTML = '<span class="k">板子波形不足，无法推理（需要至少 4 点）</span>';
+            return;
+          }
+          var vals = arr.slice(0, 64).map(function (v) { return Math.round(v * 10000) / 10000; });
+          result.innerHTML = '<span class="k">用 ' + vals.length + ' 点做目标端推理…</span>';
+          return fetch('/api/edge/infer', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ values: vals })
+          }).then(function (r) { return r.json(); }).then(function (o) {
+            if (!o.ok) { result.innerHTML = '<span class="k">推理未完成：' + esc2(o.reason || o.state) + '</span>'; return; }
+            result.innerHTML =
+              '<div><span class="k">运行位置：</span>' + esc2(o.run_location) +
+              ' · <span class="k">模型：</span>' + esc2(o.model) + '</div>' +
+              '<div><span class="k">结果：</span>' + esc2(o.label) + '（' + esc2(o.verdict) +
+              '，相关系数 ' + esc2(o.corr) + '）</div>' +
+              '<div><span class="k">真实耗时：</span>' + esc2(o.infer_ms) + ' ms / ' +
+              esc2(o.n) + ' 点（' + esc2(o.per_point_ms) + ' ms/点）</div>' +
+              '<div class="k">' + esc2(o.note) + '</div>';
+          });
+        }).catch(function (e) {
+          result.innerHTML = '<span class="k">推理失败：' + esc2(e.message) + '</span>';
+        });
+    });
+  })();
 
   // ================= 第5/6周：语音输入 → 文本任务 → 语音输出 =================
   (function () {

@@ -31,7 +31,8 @@
 [第九周-视觉事件触发主动询问.md](第九周-视觉事件触发主动询问.md) ·
 [第十周-区分传感器观测与当前状态.md](第十周-区分传感器观测与当前状态.md) ·
 [第十一周-多源证据上下文.md](第十一周-多源证据上下文.md) ·
-[第十二周-用户纠错影响后续提醒.md](第十二周-用户纠错影响后续提醒.md)
+[第十二周-用户纠错影响后续提醒.md](第十二周-用户纠错影响后续提醒.md) ·
+[第十三周-连接目标端推理与联网服务.md](第十三周-连接目标端推理与联网服务.md)
 
 > ✅ **第 7~12 周功能已落地**：画面可用性、真实视觉推理、主动询问、多源四态、
 > 三层上下文、提醒偏好回退。新增 `server/interaction.py` / `vision.py` / `askprompt.py`
@@ -494,6 +495,19 @@ HTTP 实测：停止后返回 `discarded=late_result_after_stop`，`voice_audio/
 依赖：`faster-whisper`（ASR，本机 medium 模型 CPU int8）+ `pyttsx3`（TTS，Windows SAPI 中文 Huihui）。
 真实端到端时延：ASR 6.6s + 任务 35.7s + TTS 0.5s = **42.7s**（服务端钟实测）。
 自测：`python selftest_voice.py`（16 项）、`--real`（加真实 ASR/TTS，21 项）。
+
+### 5.6c 第 13 周：目标端推理 + 能力分层
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/edge/model` | 目标端 ONNX 模型信息（shape / 加载耗时 / 可用性） |
+| POST | `/api/edge/infer {values}` | 目标端真实推理（周期形状匹配）+ 真实耗时 + 运行位置 |
+| GET | `/api/capabilities` | 三层运行位置清单 + 本地/联网能力表 |
+
+★ **`/api/ask` 降级**：Ollama 不可用时不再 502，返回 `enhanced=false` + 原因 +
+本地规则能给的读数/粗姿态（不编造答案）。这就是"能力不可用提示与本地操作"。
+模型 `ai_week/models/sin_model.onnx`（18KB，来自同期微课项目），onnxruntime 单线程 CPU，
+实测单点约 0.1 ms。自测 `python selftest_edge.py`（27 项）。
 
 ### 5.7 第 7~12 周：画面可用性 / 视觉推理 / 多源状态 / 上下文 / 提醒偏好
 
