@@ -1,11 +1,13 @@
 # zuoye — AI 交互课 作业仓库
 
-**ESP32-S3-EYE 开发板 → Wi-Fi 上传 → 自建服务器 → 网页实时展示**
+**ESP32-S3-EYE 开发板 → Wi-Fi 上传 → 自建服务器 → 网页展示 + 视觉推理 + 多源交互**
 
-一套最小但完整的物联网数据链路：板载 **QMA7981 三轴加速度计**与 **OV2640 摄像头**采集真实数据，
-经 Wi-Fi 上传到**自己电脑上的服务器**（不使用 VPS），服务器落库并提供查询接口，浏览器网页实时展示。
+一套最小但完整的物联网/交互链路：板载 **QMA7981 三轴加速度计**与 **OV2640 摄像头**采集真实数据，
+经 Wi-Fi 上传到自建服务器（跑在本机，非 VPS），服务端落库、判定画面可用性、接本机视觉模型推理，
+浏览器展示实时数据、指令时间线、多源状态与交互上下文。
 
-> 部署步骤、排错指南、课堂验收要点，见 **[`ai_week/README.md`](ai_week/README.md)**。
+> **部署 / 排错 / 接口清单 / 验收步骤**：[`ai_week/README.md`](ai_week/README.md)
+> **1—12 周总账**：[`ai_week/第十二周-用户纠错影响后续提醒.md` 第七节](ai_week/第十二周-用户纠错影响后续提醒.md#七第-1--12-周总体对账截至本轮)
 
 ---
 
@@ -13,116 +15,145 @@
 
 ```
 zuoye/
-├── README.md                        ← 本文件（仓库导航）
-└── ai_week/                         ← 全部作业内容统一放这里（不分周次）
-    ├── README.md                    ← 部署入口 + 运行说明 + 排错（先看这个）
-    ├── start-server.bat             ← 一键启动服务端并打开网页
-    ├── server/                      ← 服务端（跑在自己电脑上，替代 VPS）
-    │   ├── server.py                ← 接收 / 存储 / 查询接口，纯 Python 标准库，零依赖
-    │   ├── index.html               ← Web 展示页面（三轴数值 + 实时摄像头画面）
-    │   └── data.db                  ← SQLite 数据库（运行时生成，不入版本库）
-    ├── firmware/                    ← 设备端固件（ESP-IDF v5.5.5 工程）
+├── README.md                          ← 本文件（导航 + 审阅入口）
+└── ai_week/                           ← 全部作业平铺在此，不按周分子目录
+    ├── README.md                      ← 部署入口 / 接口清单 / 排错（先看这个）
+    ├── start-server.bat               ← 一键启动服务端并打开网页
+    ├── server/
+    │   ├── server.py                  ← HTTP 路由 / 存储 / 查询（标准库）
+    │   ├── index.html                 ← 网页（数据 / 画廊 / 四块新面板）
+    │   ├── interaction.py             ← 第7/10/11/12周：画面可用性、四态、上下文、提醒偏好
+    │   ├── vision.py                  ← 第8周：真实 Ollama vision 推理 + 结构化结果 + 纠正
+    │   ├── askprompt.py               ← 第9周：视觉事件触发主动询问 / 冷却 / 反馈优先级
+    │   ├── nl_agent.py                ← 第4周：受限工具 + 出口守卫
+    │   ├── selftest_*.py              ← 9 个自测（含隔离实例，互不干扰）
+    │   ├── trace_closed_loop.py       ← 单次「请求—回执—新观测」追踪（只读）
+    │   └── data.db / snapshots/       ← 运行时生成，已 gitignore
+    ├── firmware/                      ← ESP-IDF v5.5.5 固件工程
     │   └── main/
-    │       ├── app_config.h         ← ⚠️ 唯一需要填写的文件（Wi-Fi / 服务器地址 / 设备编号）
-    │       ├── main.c               ← 主流程：采集 → 对时 → 上传，断网只重连不重启
-    │       ├── qma7981.c / .h       ← 板载加速度计驱动
-    │       └── camera.c / .h        ← 板载 OV2640 摄像头驱动（复用 IMU 的 I2C 总线）
-    ├── tools/                       ← QMA7981 数据手册、构建辅助脚本
-    ├── 三处对账核对.py               ← 辅助脚本：一次验证板 / 服务器 / 网页三处数值一致
-    ├── 摄像头功能方案与Git提交.md    ← 摄像头功能完整实现方案 + Git 操作流程
-    ├── 项目复盘与踩坑记录.md         ← 第 1 周复盘：踩过的坑与可复用的排错方法论
-    ├── 第二周作业-项目计划与四课实施方案（版本迭代稿）.md   ← 第 2 周主交付（v1.0 → v1.1）
-    └── archive/                     ← 迭代过程中的单版本文档（历史留档）
+    │       ├── app_config.example.h   ← 入库模板（不含凭据）
+    │       ├── app_config.h           ← ⚠️ 本地填写，含密码，已 gitignore
+    │       ├── main.c                 ← 主循环：采集 → 上传 → 断网缓存补传
+    │       ├── qma7981.c/.h           ← 加速度计驱动（I2C 互斥锁）
+    │       └── camera.c/.h            ← OV2640（SCCB 复用 I2C_NUM_0）
+    ├── hardware/                      ← 外壳结构 SVG（有渲染结果，改完须看渲染）
+    ├── tools/render_svg.py            ← SVG 渲染验收 / 越界检查
+    ├── 12 份周文档 + 复盘 / 状态机 / 协作记录 / 断网补传设计说明
+    └── archive/                       ← 迭代过程留档
 ```
-
-> **路径约定**：全部作业统一放在 `ai_week/` 下，**不再按周次分子目录**。
 
 ---
 
 ## 二、内容索引
 
-| 文件 | 内容 | 对应周次 |
+| 文件 | 内容 | 周次 |
 |---|---|---|
-| [`ai_week/README.md`](ai_week/README.md) | 部署入口、运行说明、接口清单、排错 | 第 1 周 |
-| [`ai_week/项目复盘与踩坑记录.md`](ai_week/项目复盘与踩坑记录.md) | 踩坑记录 + 分层排错方法论 | 第 1 周 |
-| [`ai_week/摄像头功能方案与Git提交.md`](ai_week/摄像头功能方案与Git提交.md) | 摄像头功能实现方案 + Git 流程 | 第 1 周 |
-| [`ai_week/第二周作业-项目计划与四课实施方案（版本迭代稿）.md`](ai_week/第二周作业-项目计划与四课实施方案（版本迭代稿）.md) | 项目计划书（v1.0）+ 四课实施与教学组织方案（v1.1） | 第 2 周 |
-| [`ai_week/第三周-按键触发与物理反馈闭环.md`](ai_week/第三周-按键触发与物理反馈闭环.md) | 按键求助、三层状态、走查 | 第 3 周 |
-| [`ai_week/第四周-用自然语言查询与请求采集.md`](ai_week/第四周-用自然语言查询与请求采集.md) | 受限工具 + 出口守卫 | 第 4 周 |
-| [`ai_week/第五周-传感器示波器与姿态孪生.md`](ai_week/第五周-传感器示波器与姿态孪生.md) | 20Hz 波形 + 姿态；⚠️ 与授课计划第 5 周「语音」主题错位 | 第 5 周 |
-| [`ai_week/第六周-语音任务的澄清与停止.md`](ai_week/第六周-语音任务的澄清与停止.md) | 语音链路**未实现**（无 ASR/TTS 硬件），诚实标注 | 第 6 周 |
-| [`ai_week/第七周-按需环境图像.md`](ai_week/第七周-按需环境图像.md) | 按需拍照 + 画面可用性判定（亮度/方差） | 第 7 周 |
-| [`ai_week/第八周-把视觉推理结果变成可理解反馈.md`](ai_week/第八周-把视觉推理结果变成可理解反馈.md) | 本机 Ollama vision 真实推理 + 结构化结果 + 纠正 | 第 8 周 |
-| [`ai_week/第九周-视觉事件触发主动询问.md`](ai_week/第九周-视觉事件触发主动询问.md) | 事件触发 + 冷却 + 反馈优先级 | 第 9 周 |
-| [`ai_week/第十周-区分传感器观测与当前状态.md`](ai_week/第十周-区分传感器观测与当前状态.md) | 四态 + 服务钟数据年龄；无定位硬件如实标 | 第 10 周 |
-| [`ai_week/第十一周-多源证据上下文.md`](ai_week/第十一周-多源证据上下文.md) | 三层分离 + 追问 + 规则版本 | 第 11 周 |
-| [`ai_week/第十二周-用户纠错影响后续提醒.md`](ai_week/第十二周-用户纠错影响后续提醒.md) | 去重/冷却/偏好/回退 + 1—12 周总账 | 第 12 周 |
+| [`ai_week/README.md`](ai_week/README.md) | 部署、运行、接口清单、排错（26 条） | 1—12 |
+| [`ai_week/状态机与数据契约.md`](ai_week/状态机与数据契约.md) | 各状态定义与字段含义（按当前代码写） | 1—5 |
+| [`ai_week/项目复盘与踩坑记录.md`](ai_week/项目复盘与踩坑记录.md) | 踩坑 + 分层排错方法论 + 18 节复盘 | 1—12 |
+| [`ai_week/AI协作记录与提示词归档.md`](ai_week/AI协作记录与提示词归档.md) | 提示词案例与协作过程 | 1—12 |
+| [`ai_week/第一周-传感采集与Web展示.md`](ai_week/第一周-传感采集与Web展示.md) | 采集—存储—展示链路 | 1 |
+| [`ai_week/第二周作业-项目计划与四课实施方案（版本迭代稿）.md`](ai_week/第二周作业-项目计划与四课实施方案（版本迭代稿）.md) | 计划书 v1.0 + 实施方案 v1.1 | 2 |
+| [`ai_week/断网补传设计说明.md`](ai_week/断网补传设计说明.md) | SPIFFS 队列 / FIFO / 先传后删 | 2 |
+| [`ai_week/第三周-按键触发与物理反馈闭环.md`](ai_week/第三周-按键触发与物理反馈闭环.md) | 按键求助 + 三层状态 + 走查 | 3 |
+| [`ai_week/第四周-用自然语言查询与请求采集.md`](ai_week/第四周-用自然语言查询与请求采集.md) | 受限工具 + 出口守卫 | 4 |
+| [`ai_week/第五周-传感器示波器与姿态孪生.md`](ai_week/第五周-传感器示波器与姿态孪生.md) | 20Hz 波形 + 姿态；⚠️ 与授课计划第 5 周「语音」主题错位 | 5 |
+| [`ai_week/第六周-语音任务的澄清与停止.md`](ai_week/第六周-语音任务的澄清与停止.md) | 语音链路**未实现**（无音频硬件/ASR/TTS），如实标注 | 6 |
+| [`ai_week/第七周-按需环境图像.md`](ai_week/第七周-按需环境图像.md) | 按需拍照 + 画面可用性判定 | 7 |
+| [`ai_week/第八周-把视觉推理结果变成可理解反馈.md`](ai_week/第八周-把视觉推理结果变成可理解反馈.md) | 真实 Ollama vision + 结构化结果 + 人工纠正 | 8 |
+| [`ai_week/第九周-视觉事件触发主动询问.md`](ai_week/第九周-视觉事件触发主动询问.md) | 事件触发 + 确认/忽略 + 冷却 | 9 |
+| [`ai_week/第十周-区分传感器观测与当前状态.md`](ai_week/第十周-区分传感器观测与当前状态.md) | 四态 + 服务钟数据年龄；无定位硬件如实标 | 10 |
+| [`ai_week/第十一周-多源证据上下文.md`](ai_week/第十一周-多源证据上下文.md) | 三层分离 + 追问 + 规则版本 | 11 |
+| [`ai_week/第十二周-用户纠错影响后续提醒.md`](ai_week/第十二周-用户纠错影响后续提醒.md) | 去重 / 冷却 / 偏好 / 回退 + 1—12 周总账 | 12 |
 
-> **第 7~12 周功能已落地**（`interaction.py`/`vision.py`/`askprompt.py` + 4 个新面板），
-> **仅第 6 周语音链路未实现**（无音频硬件/ASR/TTS，文档里写明原因，不拿文字版冒充）。
-> 新增自测：`selftest_interaction.py`（32 项）、`selftest_vision.py`（21+3 项，含真实模型）。
+**诚实的完成度**：第 1—5、7—12 周有真实代码与自测；第 6 周语音未实现；第 5 周主题与授课计划错位（已标注）。
+板子自 2026-10-08 起离线，涉及实体按键与真机联动的项目只验到服务端与编译，**没有真机证据**，不冒充。
 
 ---
 
-## 三、硬件
+## 三、最快验收（给审阅者）
+
+```bash
+cd D:/zuoye
+git log --oneline -8                     # 看真实提交序列（不写死笔数）
+git status --short                       # 应为空
+
+cd ai_week/server
+python -m pip install Pillow             # 画面可用性判定需要
+python server.py                         # 起服务，浏览器打开 http://127.0.0.1:8000/
+```
+
+自测（9 个，全部应通过）：
+
+```bash
+cd ai_week/server
+for t in selftest_*.py; do python "$t"; done     # selftest_command.py 需先起服务
+python selftest_vision.py --real                  # 可选：真跑 Ollama vision（需模型带 vision 能力）
+python selftest_page.js                           # 页面渲染守卫（需 node + agent-browser 环境）
+```
+
+关键接口（无需板子）：
+
+```bash
+curl --noproxy '*' http://127.0.0.1:8000/api/health
+curl --noproxy '*' 'http://127.0.0.1:8000/api/source-states?device_id=s3eye-group01'
+curl --noproxy '*' -X POST -H 'Content-Type: application/json' \
+     -d '{"device_id":"s3eye-group01"}' http://127.0.0.1:8000/api/context
+```
+
+---
+
+## 四、硬件与链路
 
 | 项目 | 值 | 说明 |
 |---|---|---|
-| 开发板 | ESP32-S3-EYE | 乐鑫官方 AI 开发板（N8R8，8MB Octal PSRAM） |
-| 加速度计 | **QMA7981** 三轴 | 板载自带，无需外接 MPU6050 |
-| 摄像头 | **OV2640** | 板载自带，帧缓冲需 Octal PSRAM |
-| I2C 引脚 | SDA = GPIO4，SCL = GPIO5 | 板载连线；**摄像头 SCCB 复用同一对引脚** |
-| I2C 地址 | 0x12（加速度计）/ 0x30（摄像头） | 共用 I2C_NUM_0 总线 |
-| 串口 | COM4 | 芯片原生 USB Serial/JTAG，非 USB 转 UART 桥接 |
-| 供电 | 充电宝 USB-C 5V ≥500mA | 可脱机运行，无需插电脑 |
-| 网络 | 2.4 GHz Wi-Fi | ESP32-S3 不支持 5 GHz |
-
-**量程设置为 ±8g，灵敏度 1024 LSB/g**（依据 QST 原厂数据手册 Rev.A 第 20 页 RANGE 表）。
-选 ±8g 而非 ±2g，是因为手持板子做「拿起、倾斜」动作时瞬时加速度会超过 2g，量程太小会削顶导致数据失真。
-
----
-
-## 四、数据链路
+| 开发板 | ESP32-S3-EYE | N8R8，8MB Octal PSRAM |
+| 加速度计 | QMA7981 三轴 | ±8g，1024 LSB/g（原厂手册 Rev.A p20） |
+| 摄像头 | OV2640 | SCCB 复用加速度计的 I2C_NUM_0（GPIO4/5） |
+| 串口 | COM4 | 原生 USB Serial/JTAG |
+| 供电 | 充电宝 USB-C 5V ≥500mA | 可脱机运行 |
+| 网络 | 2.4 GHz Wi-Fi（只能连 "431"） | 板子不支持 5 GHz |
 
 ```
-[ESP32-S3-EYE]
-   ├─ QMA7981 加速度计   ──每秒 1 次──┐
-   └─ OV2640 摄像头      ──每 2 秒 1 帧┤  Wi-Fi (2.4G)
-                                      ▼
-                          [电脑 server.py :8000]
-                             ├─ POST /api/ingest  → SQLite readings 表
-                             ├─ POST /api/frame   → snapshots/latest.jpg
-                             └─ GET  /            → 网页：三轴数值 + 实时画面
+[板子] QMA7981 1Hz/20Hz 波形 · OV2640 按需/周期帧 · BOOT 按键 · SPIFFS 断网补传
+          │ Wi-Fi 2.4G
+          ▼
+[服务端 :8000] 采集入库 · 指令时间线(全服务钟) · 画面可用性/遮挡判定 · Ollama vision 推理
+               · 四源状态+数据年龄 · 三层上下文 · 主动询问 · 提醒去重/冷却/偏好回退
+          ▼
+[网页] 实时数值 · 画廊(可用性章+推理按钮) · 指令时间线 · 多源状态 · 上下文 · 询问 · 偏好
 ```
 
 ---
 
-## 五、提交历史
+## 五、关键提交
+
+完整历史用 `git log --oneline` 现查。几个节点：
 
 | 提交 | 说明 |
 |---|---|
-| `fc48008` | 初始版本：ESP32-S3-EYE 加速度计采集 + Wi-Fi 上传（不含摄像头） |
-| `5b2738d` | feat: 新增 OV2640 摄像头采集 + 无线实时传图 |
-| `0af55de` | docs: 更新部署路径与仓库信息，补充避坑说明 |
-| `93cd050` | docs: 新增仓库根 README，并修正 ai-week1/README 的结构说明 |
-| `53a7bb9` | docs: 补齐摄像头功能的部署说明、接口清单与排错条目 |
+| `fc48008` | 初始：加速度计采集 + Wi-Fi 上传 |
+| `5b2738d` | 新增 OV2640 摄像头 + 无线传图 |
+| `22e0566` | 补做断网补传（计划书标为"不是可选项"的那条） |
+| `35ff65a` | 第 5 周：20Hz 波形 + 姿态孪生 |
+| `9d5938e` | 波形/姿态接入自然语言问答 |
+| `ed5d49e` | 真机跑通第 2 周闭环，修三个"不报错但功能坏"的缺陷 |
+| `58a6abf` | 第 6—12 周逐条对账文档 |
+| `5874b5d` | 第 7—12 周功能落地（视觉 / 多源 / 上下文 / 提醒） |
 
-> 上表中 `93cd050` 一条的原文保留了当时的目录名 `ai-week1/`（提交时的真实路径）；
-> 目录后经结构调整为 `ai_week/`，此处不改写历史提交信息。
-
-提交 1 → 2 体现「在**完全保留原有加速度功能**的前提下新增摄像头功能」：
-摄像头相关代码全部包在 `app_config.h` 的 `CAMERA_ENABLE` 宏与独立的 `camera.c` 中，
-设为 `0` 重新编译，固件即退化为改动前的纯加速度版本。
+摄像头全部包在 `CAMERA_ENABLE` 宏与独立 `camera.c` 里，设为 0 重新编译即退化为纯加速度版本。
 
 ---
 
 ## 六、说明
 
-- **本仓库为公开（public）**，用于课程作业提交与演示。
-  注意 `firmware/main/app_config.h` 中的 Wi-Fi 名称/密码**仅属本课程演示环境**；
-  若复用本仓库代码，请先把凭据替换成自己的 —— 建议放进不进版本库的 `secrets.h`，并在 `.gitignore` 中忽略它。
-- `firmware/build/`、`firmware/managed_components/`、`server/data.db`、`server/snapshots/`、`*.log`
-  等构建产物与运行时数据均已被 `.gitignore` 忽略，首次 `idf.py build` 会自动下载 `esp32-camera` 组件。
-- 1.5 GB 的 ESP-IDF 离线安装包**不入库**（超 GitHub 单文件 100 MB 上限），存放在仓库外的 `D:\offline-installers\`。
-- ⚠️ **目录结构调整后，`firmware/build/` 里的 CMake 缓存因绝对路径失效**，
-  下次编译前请先 `idf.py fullclean`（或直接删除 `firmware/build/`）。
+- **本仓库是公开（public）仓库。**
+  `firmware/main/app_config.h` 曾从第一个提交起就带真实 Wi-Fi 密码（2026-10-08 发现）。
+  现已 `git rm --cached` 并加入 `.gitignore`，模板只有 `app_config.example.h`。
+  **但历史提交里仍有凭据，`.gitignore` 对已公开历史无效 —— 唯一有效补救是改 Wi-Fi 密码。**
+  复用代码时请先改密码，再从模板复制配置。
+- HTTP 与数据库部分只用 Python 标准库；**画面可用性判定需 Pillow**，视觉推理需本机 Ollama 且模型带 `vision` 能力
+  （本机实测 `smtek/Qwen3.8-27B:Q2_K_XL-12gb` 配 `num_ctx=2048, num_gpu=20` 可加载）。
+- `firmware/build/`、`managed_components/`、`server/data.db`、`server/snapshots/`、`*.log` 均已忽略。
+- 1.5 GB 的 ESP-IDF 离线安装包不入库（超 GitHub 单文件 100 MB 上限），在仓库外 `D:\offline-installers\`。
+- 目录结构调整后 CMake 缓存因绝对路径失效，编译前先 `idf.py fullclean`。

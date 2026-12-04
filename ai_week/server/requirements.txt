@@ -1,0 +1,9 @@
+# 服务端 HTTP / 数据库 / 问答：只用 Python 标准库，无需安装。
+#
+# 下面两项是「图像相关」功能的可选依赖：
+#   Pillow  —— 第 7 周画面可用性判定（亮度均值/方差）。
+#              不装不会崩，但会把每帧标成 unknown / "无法判定画面可用性"。
+#              这是静默降级，自测 selftest_interaction.py 会直接报错。
+#   requests —— 目前未使用；若将来把 Ollama 调用改成 requests 时再启用。
+
+Pillow>=10.0
