@@ -158,6 +158,15 @@ except Exception as _vi_err:              # noqa: BLE001
     vision = askprompt = None
     VISION_IMPORT_ERR = "%s: %s" % (type(_vi_err).__name__, _vi_err)
 
+# ---- 第5/6周：语音输入→文本任务→语音输出 + 澄清/停止 ----
+# 语音依赖（faster-whisper / pyttsx3）是可选的：缺了不能让跑通的前几周服务起不来。
+try:
+    import voice                          # noqa: E402
+    VOICE_IMPORT_ERR = None
+except Exception as _vo_err:              # noqa: BLE001
+    voice = None
+    VOICE_IMPORT_ERR = "%s: %s" % (type(_vo_err).__name__, _vo_err)
+
 # ---- 第2周：指令通道的时间参数 ----
 DEFAULT_TTL_S = 120                # 指令有效期：这么久没人取走 -> EXPIRED
 EXEC_TIMEOUT_S = 120               # 已取走但这么久没回传观测 -> TIMEOUT
@@ -1221,6 +1230,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_reminder_stats(q)
         elif path == "/api/vision/results":
             self._handle_vision_results(q)
+        elif path == "/api/voice/session":
+            self._handle_voice_session(q)
+        elif path == "/api/voice/audio":
+            self._handle_voice_audio(q)
         elif path == "/api/ask/prompts":
             self._handle_ask_prompts(q)
         else:
@@ -1778,6 +1791,153 @@ class Handler(BaseHTTPRequestHandler):
               % (now_iso(), question[:40], len(res.get("tool_calls") or []),
                  res.get("guardrails") or "未触发"), flush=True)
         self._send_json(res, 200)
+
+    # ---------- 第5/6周：语音输入 → 文本任务 → 语音输出 ----------
+    def _voice_guard(self) -> bool:
+        if voice is None or nl_agent is None:
+            self._send_json({"error": "语音模块未加载",
+                             "detail": VOICE_IMPORT_ERR or NL_IMPORT_ERR}, 503)
+            return False
+        return True
+
+    def _handle_voice_turn(self) -> None:
+        """一次语音轮次：录音字节 → ASR → 第4周 ask → TTS。
+
+        ★ 四段状态分开记（录音/识别/任务/播报），不压成一个 state。
+        ★ 在途期间用户点停止 → version 递增 → 任务回来后被 isolate_late 丢弃，
+          不播报、不写入 last_result —— 这就是"迟到结果隔离"。
+        """
+        if not self._voice_guard():
+            return
+        # 音频是原始字节（webm/opus），不是 JSON
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 8 * 1024 * 1024:
+            self._send_json({"error": "音频为空或超过 8MB"}, 400)
+            return
+        audio = self.rfile.read(length)
+        sid = self.headers.get("X-Session-Id") or ("voice-%s" % int(time.time()*1000))
+        fname = self.headers.get("X-Audio-Name") or "voice.webm"
+        hint = self.headers.get("X-Device-Id") or ""
+
+        sess = voice.get_session(sid)
+        if not sess:
+            sess = voice.new_session(sid)
+        version = int(sess.get("version") or 1)
+        t_start = time.time()
+        voice._update(sid, state=voice.S_TRANSCRIBING,
+                      turn=int(sess.get("turn") or 0) + 1)
+
+        # --- ① 识别（真实 faster-whisper）---
+        asr = voice.transcribe(audio, fname)
+        t_asr = time.time()
+        voice.record_timing(sid, "asr_s", t_asr - t_start)
+        if not asr.get("ok"):
+            voice._update(sid, state=voice.S_FAILED, last_result=asr)
+            self._send_json({"ok": False, "session_id": sid, "version": version,
+                             "stages": {"asr": asr}, "error": asr.get("reason")}, 200)
+            return
+        voice._update(sid, state=voice.S_TASK_RUNNING,
+                      pending_text=asr["text"])
+
+        # --- ② 复用第4周任务处理（受限工具 + 出口守卫）---
+        nl_agent.DB_PATH = DB_PATH
+        try:
+            res = nl_agent.ask(asr["text"], device_hint=hint)
+        except Exception as e:                              # noqa: BLE001
+            traceback.print_exc()
+            voice._update(sid, state=voice.S_FAILED)
+            self._send_json({"ok": False, "session_id": sid,
+                             "error": "%s: %s" % (type(e).__name__, e)}, 502)
+            return
+        t_task = time.time()
+        voice.record_timing(sid, "task_s", t_task - t_asr)
+
+        # ★ 迟到隔离：任务跑完时若用户已停/已取消，直接丢弃，绝不播报
+        if not voice.isolate_late(sid, version):
+            voice._update(sid, discarded_late=True)
+            self._send_json({"ok": False, "session_id": sid,
+                             "discarded": "late_result_after_stop",
+                             "stages": {"asr": asr, "task_discarded": True}}, 200)
+            return
+
+        answer = str(res.get("answer") or res.get("text") or "")
+        # --- ③ 需要澄清 → 进 CLARIFY，不播报（第6周）---
+        if voice.needs_clarification(res):
+            voice._update(sid, state=voice.S_CLARIFY, last_result=res)
+            self._send_json({"ok": True, "session_id": sid, "version": version,
+                             "state": voice.S_CLARIFY, "needs_clarification": True,
+                             "stages": {"asr": asr, "task": res},
+                             "prompt": answer}, 200)
+            return
+
+        # --- ④ TTS 播报（输出通道，失败不影响任务本身）---
+        voice._update(sid, state=voice.S_PLAYING)
+        wav_name = "voice-%s-%d.wav" % (sid, version)
+        wav_path = os.path.join(DATA_DIR, "voice_audio")
+        os.makedirs(wav_path, exist_ok=True)
+        wav_file = os.path.join(wav_path, wav_name)
+        tts = voice.synthesize(answer, wav_file)
+        t_end = time.time()
+        voice.record_timing(sid, "tts_s", t_end - t_task)
+        voice.record_timing(sid, "total_s", t_end - t_start)
+
+        # 第二次隔离：TTS 期间用户也可能点停止
+        if not voice.isolate_late(sid, version):
+            voice._update(sid, discarded_late=True)
+            self._send_json({"ok": False, "session_id": sid,
+                             "discarded": "late_result_after_stop",
+                             "stages": {"asr": asr, "task": res, "tts_discarded": True}}, 200)
+            return
+
+        final_state = voice.S_DONE if tts.get("ok") else voice.S_FAILED
+        sess = voice._update(sid, state=final_state, last_result=res)
+        self._send_json({
+            "ok": True, "session_id": sid, "version": version,
+            "state": final_state,
+            "request_id": res.get("request_id") or (res.get("trace") or [{}])[0].get("request_id"),
+            "stages": {"asr": asr, "task": res, "tts": tts},
+            "audio_url": "/api/voice/audio?id=%s&v=%d" % (sid, version) if tts.get("ok") else None,
+            "timings": sess.get("timings") or {},
+            "text_answer": answer,
+        }, 200)
+
+    def _handle_voice_stop(self) -> None:
+        if not self._voice_guard():
+            return
+        data = self._read_json_body()
+        if data is None:
+            return
+        out = voice.stop(str(data.get("session_id") or "").strip(),
+                         reason=str(data.get("reason") or "user_stop"))
+        self._send_json(out, 200 if out.get("ok") else 400)
+
+    def _handle_voice_session(self, q: dict) -> None:
+        if not self._voice_guard():
+            return
+        sid = (q.get("id") or [""])[0]
+        s = voice.get_session(sid)
+        if not s:
+            self._send_json({"error": "没有这个会话"}, 404)
+            return
+        self._send_json({"ok": True, "session": s}, 200)
+
+    def _handle_voice_audio(self, q: dict) -> None:
+        if not self._voice_guard():
+            return
+        sid = (q.get("id") or [""])[0]
+        wav_name = "voice-%s-%s.wav" % (sid, (q.get("v") or ["1"])[0])
+        path = os.path.join(DATA_DIR, "voice_audio", wav_name)
+        if not os.path.exists(path):
+            self._send_json({"error": "语音文件不存在或已被停止"}, 404)
+            return
+        with open(path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _handle_help_list(self, q: dict) -> None:
         """网页：列出求助事件（新→旧）。"""
@@ -2695,6 +2855,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/ask":
             self._handle_ask()
+            return
+        if path == "/api/voice/turn":
+            self._handle_voice_turn()
+            return
+        if path == "/api/voice/stop":
+            self._handle_voice_stop()
             return
         if path == "/api/waveform":
             self._handle_waveform_post()

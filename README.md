@@ -26,7 +26,8 @@ zuoye/
     │   ├── vision.py                  ← 第8周：真实 Ollama vision 推理 + 结构化结果 + 纠正
     │   ├── askprompt.py               ← 第9周：视觉事件触发主动询问 / 冷却 / 反馈优先级
     │   ├── nl_agent.py                ← 第4周：受限工具 + 出口守卫
-    │   ├── selftest_*.py              ← 9 个自测（含隔离实例，互不干扰）
+    │   ├── voice.py                   ← 第5/6周：ASR/TTS + 会话状态机 + 迟到隔离
+    │   ├── selftest_*.py              ← 10 个自测（含隔离实例，互不干扰）
     │   ├── trace_closed_loop.py       ← 单次「请求—回执—新观测」追踪（只读）
     │   └── data.db / snapshots/       ← 运行时生成，已 gitignore
     ├── firmware/                      ← ESP-IDF v5.5.5 固件工程
@@ -57,8 +58,8 @@ zuoye/
 | [`ai_week/断网补传设计说明.md`](ai_week/断网补传设计说明.md) | SPIFFS 队列 / FIFO / 先传后删 | 2 |
 | [`ai_week/第三周-按键触发与物理反馈闭环.md`](ai_week/第三周-按键触发与物理反馈闭环.md) | 按键求助 + 三层状态 + 走查 | 3 |
 | [`ai_week/第四周-用自然语言查询与请求采集.md`](ai_week/第四周-用自然语言查询与请求采集.md) | 受限工具 + 出口守卫 | 4 |
-| [`ai_week/第五周-传感器示波器与姿态孪生.md`](ai_week/第五周-传感器示波器与姿态孪生.md) | 20Hz 波形 + 姿态；⚠️ 与授课计划第 5 周「语音」主题错位 | 5 |
-| [`ai_week/第六周-语音任务的澄清与停止.md`](ai_week/第六周-语音任务的澄清与停止.md) | 语音链路**未实现**（无音频硬件/ASR/TTS），如实标注 | 6 |
+| [`ai_week/第五周-传感器示波器与姿态孪生.md`](ai_week/第五周-传感器示波器与姿态孪生.md) | 20Hz 波形 + 姿态；附录 A 为课程第 5 周语音播报闭环 | 5 |
+| [`ai_week/第六周-语音任务的澄清与停止.md`](ai_week/第六周-语音任务的澄清与停止.md) | 语音澄清/停止/迟到隔离（版本号 + 真实验证） | 6 |
 | [`ai_week/第七周-按需环境图像.md`](ai_week/第七周-按需环境图像.md) | 按需拍照 + 画面可用性判定 | 7 |
 | [`ai_week/第八周-把视觉推理结果变成可理解反馈.md`](ai_week/第八周-把视觉推理结果变成可理解反馈.md) | 真实 Ollama vision + 结构化结果 + 人工纠正 | 8 |
 | [`ai_week/第九周-视觉事件触发主动询问.md`](ai_week/第九周-视觉事件触发主动询问.md) | 事件触发 + 确认/忽略 + 冷却 | 9 |
@@ -66,7 +67,9 @@ zuoye/
 | [`ai_week/第十一周-多源证据上下文.md`](ai_week/第十一周-多源证据上下文.md) | 三层分离 + 追问 + 规则版本 | 11 |
 | [`ai_week/第十二周-用户纠错影响后续提醒.md`](ai_week/第十二周-用户纠错影响后续提醒.md) | 去重 / 冷却 / 偏好 / 回退 + 1—12 周总账 | 12 |
 
-**诚实的完成度**：第 1—5、7—12 周有真实代码与自测；第 6 周语音未实现；第 5 周主题与授课计划错位（已标注）。
+**诚实的完成度**：第 1—12 周均有真实代码与自测。第 5 周文档主题是示波器（加做），
+课程要求的语音播报在第五周文档附录 A；第 6 周的澄清/停止/迟到隔离已落地并端到端验证。
+语音入口在浏览器 + 电脑麦克风（非板载麦克风，已如实标注）。
 板子自 2026-10-08 起离线，涉及实体按键与真机联动的项目只验到服务端与编译，**没有真机证据**，不冒充。
 
 ---
@@ -83,12 +86,13 @@ python -m pip install Pillow             # 画面可用性判定需要
 python server.py                         # 起服务，浏览器打开 http://127.0.0.1:8000/
 ```
 
-自测（9 个，全部应通过）：
+自测（10 个，全部应通过）：
 
 ```bash
 cd ai_week/server
 for t in selftest_*.py; do python "$t"; done     # selftest_command.py 需先起服务
 python selftest_vision.py --real                  # 可选：真跑 Ollama vision（需模型带 vision 能力）
+python selftest_voice.py --real                   # 可选：真跑 faster-whisper ASR + pyttsx3 TTS
 python selftest_page.js                           # 页面渲染守卫（需 node + agent-browser 环境）
 ```
 

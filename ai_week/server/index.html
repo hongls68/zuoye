@@ -195,6 +195,26 @@
   .qa .chain .cname { color: var(--txt); }
   .qa .flags { margin-top: 9px; }
   .qa .flags .badge { margin-right: 6px; }
+
+  /* ===== 第5/6周：语音输入 → 文本任务 → 语音输出 ===== */
+  .voice { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; }
+  .voice .label { color: var(--dim); font-size: 12px; margin-bottom: 10px; }
+  .voice .vrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .voice button { cursor: pointer; }
+  .voice .rec { background: #b91c1c; color: #fff; border: none; border-radius: 7px; padding: 8px 16px; font-size: 13px; }
+  .voice .rec.on { background: #7f1d1d; animation: vpulse 1s infinite; }
+  .voice .stop { background: #334155; color: #fff; border: none; border-radius: 7px; padding: 8px 14px; font-size: 13px; }
+  @keyframes vpulse { 50% { opacity: .55; } }
+  .voice .vst { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+  .voice .vst span { font-size: 11px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); background: var(--bg); }
+  .voice .vst span.on { border-color: #16a34a; color: #16a34a; }
+  .voice .vst span.err { border-color: #b91c1c; color: #b91c1c; }
+  .voice .vlog { margin-top: 12px; font-size: 12px; line-height: 1.8; }
+  .voice .vlog .vt { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .voice .vlog .vq { color: var(--txt); }
+  .voice .vlog .va { color: var(--txt); margin-top: 4px; white-space: pre-wrap; }
+  .voice .vlog .vnote { color: var(--dim); font-size: 11px; margin-top: 5px; }
+  .voice audio { width: 100%; max-width: 420px; margin-top: 8px; }
   .qa .note { font-size: 11px; color: var(--dim); margin-top: 8px; }
 
   /* ---- 传感器示波器：三轴波形 + 姿态孪生（对标参考产品同名页）---- */
@@ -395,6 +415,27 @@
       出口守卫同样会拦下（标记 <span class="code">yaw_fabricated</span>）并改成原理说明。
       <b>「不可测」和「没采到」是两件事</b>，页面和回答都要分清楚。
     </div>
+  </section>
+
+  <section class="voice">
+    <div class="label">语音助手 · 按住说话 → 识别 → 复用第4周任务 → 语音播报（第5/6周）</div>
+    <div class="vrow">
+      <button class="rec" id="recBtn">● 按住说话</button>
+      <button class="stop" id="voiceStop">停止 / 取消</button>
+      <span class="badge" id="voiceState">空闲</span>
+      <span class="code">会话 <b id="voiceSid">—</b></span>
+    </div>
+    <div class="vst" id="voiceStages">
+      <span id="stRec">① 录音</span><span id="stAsr">② 识别</span>
+      <span id="stTask">③ 任务</span><span id="stTts">④ 播报</span>
+    </div>
+    <div class="camnote" style="margin-top:10px">
+      同一句话两种入口：上面的<b>文字框</b>和这里的<b>语音</b>走的是<b>同一个</b> <span class="code">/api/ask</span> 任务处理，
+      所以回答的依据（工具调用链、来源、时间、状态）完全一致 —— 语音不是另一套捷径。<br>
+      ★ 第6周的<b>停止</b>是真隔离：点停止后，即使识别/模型还在跑，回来的结果也会被丢弃（不播报、不写回），
+      用会话版本号比对。★ 澄清只问一轮，超过 4 轮回到空闲，不无限追问。
+    </div>
+    <div class="vlog" id="voiceLog"></div>
   </section>
 
   <section class="cam">
@@ -1176,6 +1217,143 @@
     b.addEventListener('click', function () { askQuestion(b.getAttribute('data-q')); });
   });
   askHealth();
+
+  // ================= 第5/6周：语音输入 → 文本任务 → 语音输出 =================
+  (function () {
+    var recBtn = el('recBtn'), stopBtn = el('voiceStop'), log = el('voiceLog');
+    var stateEl = el('voiceState'), sidEl = el('voiceSid');
+    var stages = { rec: el('stRec'), asr: el('stAsr'),
+                   task: el('stTask'), tts: el('stTts') };
+    var recorder = null, chunks = [], sid = null, recording = false;
+
+    function setStage(k, cls, text) {
+      var s = stages[k];
+      s.className = cls || '';
+      if (text) s.textContent = text;
+    }
+    function resetStages() {
+      setStage('rec', '', '① 录音'); setStage('asr', '', '② 识别');
+      setStage('task', '', '③ 任务'); setStage('tts', '', '④ 播报');
+    }
+    function setState(t) { stateEl.textContent = t; }
+
+    function newSession() {
+      sid = 'v-' + Date.now() + '-' + Math.floor(Math.random()*1000);
+      sidEl.textContent = sid;
+      resetStages();
+      return sid;
+    }
+
+    function addLog(text) {
+      var d = document.createElement('div');
+      d.innerHTML = text;
+      log.insertBefore(d, log.firstChild);
+    }
+
+    function stopVoice(reason) {
+      if (!sid) return;
+      fetch('/api/voice/stop', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, reason: reason || 'user_stop' })
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d.ok) { setState('已停止'); setStage('task', 'err', '③ 已取消'); }
+      }).catch(function () {});
+      if (recording && recorder) {
+        try { recorder.stop(); } catch (e) {}
+        recording = false;
+      }
+      recBtn.classList.remove('on');
+    }
+
+    recBtn.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      if (recording) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setState('浏览器不支持录音'); return;
+      }
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+        newSession();
+        chunks = [];
+        var mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+        recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        recorder.ondataavailable = function (ev) { if (ev.data.size) chunks.push(ev.data); };
+        recorder.onstop = function () {
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          if (!chunks.length) { setState('没录到声音'); setStage('rec', 'err', '① 空'); return; }
+          uploadVoice(new Blob(chunks, { type: mime || 'audio/webm' }));
+        };
+        recorder.start();
+        recording = true;
+        recBtn.classList.add('on');
+        setState('录音中…');
+        setStage('rec', 'on', '① 录音中');
+      }).catch(function (err) {
+        setState('麦克风权限未给：' + (err && err.name || '未知'));
+        setStage('rec', 'err', '① 无权限');
+      });
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+      recBtn.addEventListener(ev, function () {
+        if (recording && recorder) { recorder.stop(); recording = false; recBtn.classList.remove('on'); }
+      });
+    });
+    stopBtn.addEventListener('click', function () { stopVoice('user_stop'); });
+
+    function uploadVoice(blob) {
+      var sidLocal = sid;
+      setStage('rec', 'on', '① 已录'); setStage('asr', 'on', '② 识别中…');
+      setState('识别中…');
+      var t0 = performance.now();
+      fetch('/api/voice/turn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/webm',
+                   'X-Session-Id': sidLocal, 'X-Audio-Name': 'voice.webm',
+                   'X-Device-Id': 's3eye-group01' },
+        body: blob
+      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, code: r.status, d: d }; }); })
+        .then(function (res) {
+          var d = res.d || {};
+          var t1 = ((performance.now() - t0) / 1000).toFixed(1);
+          if (d.discarded) {
+            setState('已丢弃迟到结果');
+            addLog('<div class="vt">' + esc(new Date().toLocaleTimeString()) + '</div>' +
+                   '<div class="vnote">停止后的迟到结果已隔离，不播报、不写回（第6周核心）</div>');
+            return;
+          }
+          var asr = (d.stages && d.stages.asr) || {};
+          if (!asr.ok) {
+            setState('识别失败'); setStage('asr', 'err', '② 未识别');
+            addLog('<div class="vt">' + esc(new Date().toLocaleTimeString()) + '</div>' +
+                   '<div class="vnote">如实标注：' + esc(asr.reason || '未知原因') + '</div>');
+            return;
+          }
+          setStage('asr', 'on', '② ' + esc(asr.text).slice(0, 14) + '…');
+          addLog('<div class="vt">' + esc(new Date().toLocaleTimeString()) + ' · 全程 ' + t1 + 's</div>' +
+                 '<div class="vq"><b>识别：</b>' + esc(asr.text) + '</div>' +
+                 '<div class="va">' + esc(d.text_answer || '') + '</div>' +
+                 '<div class="vnote">来源/时间/状态见文字问答的工具链；' +
+                 (d.timings && d.timings.asr_s ? ('ASR ' + d.timings.asr_s + 's · 任务 ' + (d.timings.task_s||0) + 's · TTS ' + (d.timings.tts_s||0) + 's') : '') +
+                 '</div>');
+          if (d.state === 'CLARIFY') {
+            setState('需要澄清'); setStage('task', 'err', '③ 待澄清');
+            setStage('tts', '', '④ 不播报');
+            return;
+          }
+          setStage('task', 'on', '③ 已完成');
+          if (d.audio_url) {
+            setStage('tts', 'on', '④ 播报中');
+            setState('播报中');
+            var a = document.createElement('audio');
+            a.controls = true; a.src = d.audio_url;
+            log.firstChild.appendChild(a);
+            a.addEventListener('ended', function () { setState('完成'); setStage('tts', 'on', '④ 已播报'); });
+          } else { setState('完成（无语音）'); setStage('tts', 'err', '④ 失败'); }
+        }).catch(function (e) {
+          setState('请求失败'); setStage('asr', 'err', '② 失败');
+          addLog('<div class="vnote">请求失败：' + esc(e.message) + '</div>');
+        });
+    }
+  })();
 
   // ================= 传感器示波器：三轴波形 + 姿态孪生 =================
   // 两条独立通道：波形（重，按批）和姿态（轻，高频）。分开取是因为

@@ -1,9 +1,13 @@
 # 服务端 HTTP / 数据库 / 问答：只用 Python 标准库，无需安装。
 #
-# 下面两项是「图像相关」功能的可选依赖：
-#   Pillow  —— 第 7 周画面可用性判定（亮度均值/方差）。
-#              不装不会崩，但会把每帧标成 unknown / "无法判定画面可用性"。
-#              这是静默降级，自测 selftest_interaction.py 会直接报错。
-#   requests —— 目前未使用；若将来把 Ollama 调用改成 requests 时再启用。
+# 可选依赖（缺了不崩，但对应功能静默降级；自测会报出来）：
+#   Pillow          —— 第 7 周画面可用性判定（亮度均值/方差）。
+#                      不装会把每帧标成 unknown / "无法判定画面可用性"。
+#   faster-whisper  —— 第 5 周语音识别（本机 medium 模型已缓存，CPU int8）。
+#                      不装 /api/voice/turn 返回 503，不影响文字问答。
+#   pyttsx3         —— 第 5/6 周语音播报（Windows SAPI，中文 voice: Huihui）。
+#                      不装则识别与任务照常，只是不播报（TTS_FAILED）。
 
 Pillow>=10.0
+faster-whisper>=1.0
+pyttsx3>=2.9

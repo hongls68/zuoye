@@ -37,3 +37,6 @@ __pycache__/
 
 # 本地离线安装包（体积大，不入库）
 tools/*.exe
+
+# 第5/6周：语音播报的WAV（运行时生成）
+server/voice_audio/
