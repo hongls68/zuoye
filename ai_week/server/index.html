@@ -624,6 +624,22 @@
   这和照片画廊那套「元数据永久、只清原图」的<b>证据</b>策略刻意不同 —— 什么该永久留、什么可以过期，得分开定。</div>
 
 <script>
+/* ★ 子路径部署适配（教师平台 /groups/honglisha/）：
+ * 平台把 /groups/<账号>/ 前缀去掉后转发给服务，所以服务端仍收 /api/xxx；
+ * 但浏览器里 fetch('/api/xxx') 会打到服务器根。这里在最早处统一加前缀，
+ * 本地根路径访问时 prefix 为空，行为不变。31 处 API 调用一行都不用改。 */
+(function () {
+  var m = window.location.pathname.match(/^(\/groups\/[^/]+)\//);
+  var PREFIX = m ? m[1] : '';
+  if (PREFIX) {
+    var _fetch = window.fetch;
+    window.fetch = function (url, opts) {
+      if (typeof url === 'string' && url.indexOf('/api/') === 0) url = PREFIX + url;
+      return _fetch.call(window, url, opts);
+    };
+  }
+  window.__apiPrefix = PREFIX;
+})();
 (function () {
   var POLL_MS = 1000;
   var STALE_MS = 10000;   // 超过 10 秒没有新数据 => 判定"未更新"
@@ -768,7 +784,7 @@
           ph.style.display = 'block';
           ph.textContent = '图像读取失败（请确认服务端 snapshots/ 目录里还有这一帧）';
         };
-        img.src = '/api/command/frame?request_id=' +
+        img.src = window.__apiPrefix + '/api/command/frame?request_id=' +
                   encodeURIComponent(cmd.request_id) + '&t=' + Date.now();
       }
     } else {
@@ -933,7 +949,7 @@
       var res = (f.width && f.height) ? (f.width + '×' + f.height) : '—';
       var thumb = f.purged
         ? '<div class="gone">原图已按配额清理<br>哈希仍在，可校验</div>'
-        : '<img loading="lazy" src="/api/frames/image?id=' + f.id + '" alt="帧 ' + f.id + '">';
+        : '<img loading="lazy" src="' + window.__apiPrefix + '/api/frames/image?id=' + f.id + '" alt="帧 ' + f.id + '">';
       return '<div class="shot">' +
         '<div class="thumb" data-id="' + f.id + '" data-purged="' + (f.purged ? 1 : 0) + '">' +
           thumb + '</div>' +
@@ -993,7 +1009,7 @@
     if (!box) return;
     if (box.getAttribute('data-purged') === '1') return;   // 原图没了，放大没意义
     var id = box.getAttribute('data-id');
-    el('lightboxImg').src = '/api/frames/image?id=' + id;
+    el('lightboxImg').src = window.__apiPrefix + '/api/frames/image?id=' + id;
     el('lightboxCap').textContent = '帧 #' + id + ' · 点任意处关闭（Esc）';
     el('lightbox').className = 'lightbox on';
   });
@@ -1016,7 +1032,7 @@
     img.onerror = function () {
       if (note) note.textContent = '暂未收到图像（开发板未上传，或帧接口异常）';
     };
-    img.src = '/api/frame/latest?t=' + Date.now();
+    img.src = window.__apiPrefix + '/api/frame/latest?t=' + Date.now();
   }
   setInterval(refreshCam, 1500);
   refreshCam();

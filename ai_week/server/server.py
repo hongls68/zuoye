@@ -2774,7 +2774,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         self._send_json({"ok": True, "feedback": out}, 200)
 
-    def _handle_preferences_get(self) -> None:
+    def _handle_preferences_get(self, q: dict) -> None:
         if not self._ia_guard():
             return
         device_id = (q.get("device_id") or [""])[0]
