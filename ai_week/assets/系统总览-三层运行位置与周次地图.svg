@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 860" width="1200" height="860" font-family="'Segoe UI','Microsoft YaHei',sans-serif">
+  <rect width="1200" height="860" fill="#ffffff"/>
+  <text x="30" y="42" font-size="22" font-weight="700" fill="#0f172a">ESP32-S3-EYE 交互系统 · 三层运行位置与 14 周功能地图</text>
+  <text x="30" y="66" font-size="12" fill="#64748b">本图对照授课计划 1—14 周逐条画；每个功能标出它在哪一层运行。红字 = 硬件缺席时如实标「不可测」/「不可观测」，不补造数据。</text>
+
+  <!-- ===== 三层 ===== -->
+  <!-- 设备端 -->
+  <g>
+    <rect x="30" y="95" width="350" height="185" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="2"/>
+    <text x="48" y="122" font-size="16" font-weight="700" fill="#15803d">① 设备端 · device</text>
+    <text x="48" y="143" font-size="12" fill="#166534">ESP32-S3-EYE（N8R8 / Octal PSRAM）</text>
+    <text x="48" y="166" font-size="12" fill="#334155">QMA7981 三轴加速度（I2C GPIO4/5）</text>
+    <text x="48" y="187" font-size="12" fill="#334155">OV2640 摄像头（SCCB 复用同一组 I2C）</text>
+    <text x="48" y="208" font-size="12" fill="#334155">BOOT 按键 + 板载 LED GPIO3（四态闪烁码）</text>
+    <text x="48" y="229" font-size="12" fill="#334155">断网：SPIFFS 定长文件名队列，先传成功再删</text>
+    <text x="48" y="253" font-size="11" fill="#b91c1c">✗ 无陀螺仪/磁力计 → Yaw 不可测（写 null，不填 0）</text>
+    <text x="48" y="271" font-size="11" fill="#b91c1c">✗ 无定位/GNSS → 位置不可测，不补造坐标</text>
+  </g>
+
+  <!-- 边缘主机 -->
+  <g>
+    <rect x="410" y="95" width="380" height="185" rx="12" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+    <text x="428" y="122" font-size="16" font-weight="700" fill="#1d4ed8">② 近端边缘主机 · edge_host</text>
+    <text x="428" y="143" font-size="12" fill="#1e3a8a">本机 CPU / GPU（教师平台：无外网）</text>
+    <text x="428" y="166" font-size="12" fill="#334155">第 4/8/9 周：Ollama 27B 语言 + vision 推理</text>
+    <text x="428" y="187" font-size="12" fill="#334155">第 5/6 周：faster-whisper ASR + pyttsx3 TTS</text>
+    <text x="428" y="208" font-size="12" fill="#334155">第 13 周：ONNX 小模型（sin MLP），≈0.1ms/点</text>
+    <text x="428" y="229" font-size="12" fill="#334155">第 13 周：语言增强不可用时 → 本地规则反馈</text>
+    <text x="428" y="253" font-size="11" fill="#b91c1c">✗ 教师平台无 onnxruntime / 无外网 → 如实标不可用</text>
+    <text x="428" y="271" font-size="11" fill="#64748b">运行时模型 ≠ 开发助手：只看得见 9 个受限工具</text>
+  </g>
+
+  <!-- 服务器 -->
+  <g>
+    <rect x="820" y="95" width="350" height="185" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+    <text x="838" y="122" font-size="16" font-weight="700" fill="#b45309">③ 服务器 · server</text>
+    <text x="838" y="143" font-size="12" fill="#78350f">server.py :8000（本机 + 教师平台均部署）</text>
+    <text x="838" y="166" font-size="12" fill="#334155">SQLite 存储：readings / frames / commands…</text>
+    <text x="838" y="187" font-size="12" fill="#334155">第 2 周：request_id 指令闭环 + 服务钟五格</text>
+    <text x="838" y="208" font-size="12" fill="#334155">第 3 周：三层状态（板端/VPS/查看者分列）</text>
+    <text x="838" y="229" font-size="12" fill="#334155">第 14 周：在线/待发送/已接收/失败四态</text>
+    <text x="838" y="253" font-size="11" fill="#b91c1c">✗ 待发送：服务端看不到板子队列 → UNOBSERVABLE</text>
+    <text x="838" y="271" font-size="11" fill="#64748b">捕获 ts 板钟只作参考；判定用 ts_server 服务钟</text>
+  </g>
+
+  <!-- ===== 箭头 ===== -->
+  <g stroke="#475569" stroke-width="1.8" fill="none" marker-end="url(#arrow)">
+    <path d="M205 280 L205 330"/>
+    <path d="M600 280 L600 330"/>
+    <path d="M995 280 L995 330"/>
+  </g>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L7,3 z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <!-- ===== 14周功能地图 ===== -->
+  <text x="30" y="358" font-size="16" font-weight="700" fill="#0f172a">14 周功能落点（每行 = 一周，颜色 = 主要运行层）</text>
+
+  <!-- 表头 -->
+  <rect x="30" y="372" width="1140" height="26" fill="#e2e8f0"/>
+  <text x="42" y="390" font-size="11" font-weight="600" fill="#334155">周</text>
+  <text x="90" y="390" font-size="11" font-weight="600" fill="#334155">专题</text>
+  <text x="330" y="390" font-size="11" font-weight="600" fill="#334155">关键实现</text>
+  <text x="830" y="390" font-size="11" font-weight="600" fill="#334155">证据 / 边界</text>
+
+  <g font-size="11" fill="#1e293b">
+    <!-- 1 -->
+    <rect x="30" y="398" width="1140" height="25" fill="#f8fafc"/>
+    <text x="42" y="415" font-weight="600">1</text>
+    <text x="90" y="415">采集 + Web 展示</text>
+    <text x="330" y="415">板端 1Hz 上报 → 服务存储 → 页面四态显示</text>
+    <text x="830" y="415" fill="#15803d">✅ 已部署教师平台（12-09）</text>
+    <!-- 2 -->
+    <rect x="30" y="423" width="1140" height="25" fill="#ffffff"/>
+    <text x="42" y="440" font-weight="600">2</text>
+    <text x="90" y="440">远程采集指令</text>
+    <text x="330" y="440">request_id 闭环；服务钟五格；EXPIRED/TIMEOUT</text>
+    <text x="830" y="440" fill="#15803d">✅ selftest_command 35/35</text>
+    <!-- 3 -->
+    <rect x="30" y="448" width="1140" height="25" fill="#f8fafc"/>
+    <text x="42" y="465" font-weight="600">3</text>
+    <text x="90" y="465">按键 + 物理反馈</text>
+    <text x="330" y="465">三层状态；LED 四态；迟到结果版本号隔离</text>
+    <text x="830" y="465" fill="#15803d">✅ 真机四段全通（12-04）</text>
+    <!-- 4 -->
+    <rect x="30" y="473" width="1140" height="25" fill="#ffffff"/>
+    <text x="42" y="490" font-weight="600">4</text>
+    <text x="90" y="490">自然语言查询/采集</text>
+    <text x="330" y="490">9 个受限工具 + 出口守卫 + 工具调用链</text>
+    <text x="830" y="490" fill="#15803d">✅ selftest_nl 全绿</text>
+    <!-- 5 -->
+    <rect x="30" y="498" width="1140" height="25" fill="#f8fafc"/>
+    <text x="42" y="515" font-weight="600">5</text>
+    <text x="90" y="515">按键说话 + 播报</text>
+    <text x="330" y="515">浏览器录音 → ASR → 复用第4周 ask → TTS</text>
+    <text x="830" y="515" fill="#15803d">✅ 中文端到端 42.7s 实测</text>
+    <!-- 6 -->
+    <rect x="30" y="523" width="1140" height="25" fill="#ffffff"/>
+    <text x="42" y="540" font-weight="600">6</text>
+    <text x="90" y="540">澄清与停止</text>
+    <text x="330" y="540">有限 4 轮；停止递增版本号；迟到结果丢弃</text>
+    <text x="830" y="540" fill="#15803d">✅ HTTP 端到端验过（无音频产物）</text>
+    <!-- 7 -->
+    <rect x="30" y="548" width="1140" height="25" fill="#f8fafc"/>
+    <text x="42" y="565" font-weight="600">7</text>
+    <text x="90" y="565">按需环境图像</text>
+    <text x="330" y="565">OV2640 抓帧；亮度/方差判可用性；原图配额清理</text>
+    <text x="830" y="565" fill="#15803d">✅ selftest_gallery 全绿</text>
+    <!-- 8 -->
+    <rect x="30" y="573" width="1140" height="25" fill="#ffffff"/>
+    <text x="42" y="590" font-weight="600">8</text>
+    <text x="90" y="590">视觉推理反馈</text>
+    <text x="330" y="590">真实 Ollama vision；低分/未知；人工纠正不覆盖原值</text>
+    <text x="830" y="590" fill="#b45309">⚠ 高分误判样例缺课堂真实样本</text>
+    <!-- 9 -->
+    <rect x="30" y="598" width="1140" height="25" fill="#f8fafc"/>
+    <text x="42" y="615" font-weight="600">9</text>
+    <text x="90" y="615">视觉事件主动询问</text>
+    <text x="330" y="615">TRIGGER_STATES；确认/忽略；30 分钟冷却</text>
+    <text x="830" y="615" fill="#15803d">✅ selftest_nl 覆盖触发</text>
+    <!-- 10 -->
+    <rect x="30" y="623" width="1140" height="25" fill="#ffffff"/>
+    <text x="42" y="640" font-weight="600">10</text>
+    <text x="90" y="640">观测 vs 当前状态</text>
+    <text x="330" y="640">四态（未尝试/失败/成功/陈旧）+ 数据年龄，服务钟算</text>
+    <text x="830" y="640" fill="#b45309">⚠ 无 GNSS，用"旧惯性帧+读取失败"同构演示</text>
+    <!-- 11 -->
+    <rect x="30" y="648" width="1140" height="25" fill="#f8fafc"/>
+    <text x="42" y="665" font-weight="600">11</text>
+    <text x="90" y="665">多源证据上下文</text>
+    <text x="330" y="665">原始观测/派生状态/交互决策三层；规则版本号</text>
+    <text x="830" y="665" fill="#15803d">✅ selftest_interaction 全绿</text>
+    <!-- 12 -->
+    <rect x="30" y="673" width="1140" height="25" fill="#ffffff"/>
+    <text x="42" y="690" font-weight="600">12</text>
+    <text x="90" y="690">纠错影响提醒</text>
+    <text x="330" y="690">去重/冷却/显式偏好；配置版本回退 + 前后对照</text>
+    <text x="830" y="690" fill="#15803d">✅ selftest_interaction 全绿</text>
+    <!-- 13 -->
+    <rect x="30" y="698" width="1140" height="25" fill="#f8fafc"/>
+    <text x="42" y="715" font-weight="600">13</text>
+    <text x="90" y="715">目标端推理 + 联网</text>
+    <text x="330" y="715">ONNX 真实推理；能力表；增强不可用→本地规则</text>
+    <text x="830" y="715" fill="#15803d">✅ selftest_edge 27/27</text>
+    <!-- 14 -->
+    <rect x="30" y="723" width="1140" height="25" fill="#ffffff"/>
+    <text x="42" y="740" font-weight="600">14</text>
+    <text x="90" y="740">断网告知 + 补传</text>
+    <text x="330" y="740">SPIFFS FIFO 队列；四态接口；原始/补传时间分列</text>
+    <text x="830" y="740" fill="#15803d">✅ selftest_connectivity 13/13</text>
+  </g>
+
+  <!-- ===== 底部：三条铁律 ===== -->
+  <rect x="30" y="770" width="1140" height="68" rx="8" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.5"/>
+  <text x="46" y="793" font-size="13" font-weight="700" fill="#991b1b">三条铁律（审阅时最先查这几条）</text>
+  <text x="46" y="813" font-size="11" fill="#7f1d1d">① 没有值和值是 0 是两件事：待发送队列不可观测 → null，不填 0；Yaw 不可测 → null，不填 0°。</text>
+  <text x="46" y="830" font-size="11" fill="#7f1d1d">② 服务端绝不采信板钟：capture_ts 只作参考，判定用 ts_server；无完成证据不说"已采集成功"。</text>
+</svg>

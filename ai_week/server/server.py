@@ -1228,6 +1228,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_attitude(q)
         elif path == "/api/frame/quality":
             self._handle_frame_quality(q)
+        elif path == "/api/connectivity":
+            self._handle_connectivity(q)
         elif path == "/api/source-states":
             self._handle_source_states(q)
         elif path == "/api/context":
@@ -2682,6 +2684,86 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"ok": True, "device_id": device_id or None,
                          "items": items, "count": len(items),
                          "threshold_note": interaction.USABILITY_CALIB_NOTE}, 200)
+
+    def _handle_connectivity(self, q: dict) -> None:
+        """第14周：Web/VPS 侧的四态断网交互版本。
+
+        四态：在线 / 待发送 / 已接收 / 失败（队列满也算失败的一种，单独标注）。
+        ★ 关键：服务端只能看到**已经收到的**补传帧，看不到板子 Flash 里还没传的队列。
+          所以"待发送"只能如实标 `unobservable`（不可观测），不能编一个数字 ——
+          这正是课程反复强调的"没有值和值是 0 是两件事"。
+        ★ 原始时间 vs 补传时间：`capture_ts`（板端过去采集）与 `ts_server`（服务端收到）
+          分列，并给出两者差值 = 实际在 Flash 待了多久（服务端可验证的下界）。
+        """
+        device_id = (q.get("device_id") or [""])[0] or "s3eye-group01"
+        conn = get_db()
+        try:
+            now = datetime.now(TZ)
+            # ① 在线：最近一次任何数据上报的服务端时刻
+            row = conn.execute(
+                "SELECT MAX(ts_server) AS t FROM readings WHERE device_id=?",
+                (device_id,)).fetchone()
+            last_seen = row["t"] if row else None
+            age_s = None
+            if last_seen:
+                try:
+                    age_s = max(0.0, (now - datetime.fromisoformat(last_seen)).total_seconds())
+                except Exception:                            # noqa: BLE001
+                    age_s = None
+            online = age_s is not None and age_s <= 30   # 30 秒无数据视为离线
+
+            # ② 已接收补传帧 + ③ 失败（队列满丢弃）
+            br = conn.execute(
+                "SELECT COUNT(*) AS n, "
+                "MAX(ts_server) AS last_at, "
+                "MAX(capture_ts) AS last_capture, "
+                "MAX(buffered_us) AS max_buffered_us, "
+                "SUM(CASE WHEN backlog_dropped > 0 THEN backlog_dropped ELSE 0 END) AS dropped "
+                "FROM frames WHERE device_id=? AND source=?",
+                (device_id, FRAME_SOURCE_BACKLOG)).fetchone()
+            n_backlog = br["n"] or 0
+            dropped = br["dropped"] or 0
+
+            # ④ 最近一条补传的原始时间/补传时间对照
+            sample = conn.execute(
+                "SELECT capture_ts, ts_server, buffered_us, backlog_dropped "
+                "FROM frames WHERE device_id=? AND source=? "
+                "ORDER BY id DESC LIMIT 1",
+                (device_id, FRAME_SOURCE_BACKLOG)).fetchone()
+            pair = None
+            if sample:
+                pair = {"capture_ts": sample["capture_ts"],
+                        "ts_server": sample["ts_server"],
+                        "buffered_us": sample["buffered_us"],
+                        "buffered_s": (round(sample["buffered_us"] / 1e6, 1)
+                                       if sample["buffered_us"] is not None else None),
+                        "backlog_dropped": sample["backlog_dropped"],
+                        "note": "capture_ts 是板钟过去时刻（只作参考）；"
+                                "ts_server 是服务端入库时刻（判定用这个）"}
+        finally:
+            conn.close()
+
+        states = {
+            "online": {"state": "ONLINE" if online else "OFFLINE",
+                       "last_seen": last_seen, "age_s": round(age_s, 1) if age_s is not None else None,
+                       "note": "服务端 30 秒内收到过数据 = 在线；否则标离线，不猜原因"},
+            "pending": {"state": "UNOBSERVABLE", "count": None,
+                        "note": "板子 Flash 里还没传的队列，服务端看不到 —— "
+                                "如实标不可观测，不填 0 冒充没有"},
+            "received": {"state": "RECEIVED" if n_backlog else "NONE",
+                         "count": n_backlog, "last_at": br["last_at"],
+                         "note": "服务端已入库的补传帧数"},
+            "failed": {"state": "QUEUE_DROPPED" if dropped else "NONE",
+                       "dropped_total": dropped,
+                       "note": "板端因队列满而丢弃的帧数（板端如实上报的累计值）"},
+        }
+        self._send_json({
+            "ok": True, "device_id": device_id, "server_now": now.isoformat(timespec="milliseconds"),
+            "states": states, "time_pair": pair,
+            "retention": {"raw_frames": "元数据永久保留，原图按配额清理",
+                          "commands": "有 TTL，超时转 EXPIRED/TIMEOUT，不永久等"},
+            "hint": "原始观测（读数/帧）保留；控制命令有有效期。两类数据策略不同，不合并。",
+        }, 200)
 
     def _handle_source_states(self, q: dict) -> None:
         if not self._ia_guard():
