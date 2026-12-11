@@ -33,6 +33,7 @@
 [第十一周-多源证据上下文.md](第十一周-多源证据上下文.md) ·
 [第十二周-用户纠错影响后续提醒.md](第十二周-用户纠错影响后续提醒.md) ·
 [第十三周-连接目标端推理与联网服务.md](第十三周-连接目标端推理与联网服务.md) ·
+[第十四周-断网时明确告知与恢复后补传.md](第十四周-断网时明确告知与恢复后补传.md) ·
 [教师平台部署说明.md](教师平台部署说明.md) ·
 [审阅视角自评报告.md](审阅视角自评报告.md)
 
@@ -505,6 +506,15 @@ HTTP 实测：停止后返回 `discarded=late_result_after_stop`，`voice_audio/
 | GET | `/api/edge/model` | 目标端 ONNX 模型信息（shape / 加载耗时 / 可用性） |
 | POST | `/api/edge/infer {values}` | 目标端真实推理（周期形状匹配）+ 真实耗时 + 运行位置 |
 | GET | `/api/capabilities` | 三层运行位置清单 + 本地/联网能力表 |
+
+### 5.6d 第 14 周：断网交互四态
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/connectivity?device_id=X` | 在线 / 待发送 / 已接收 / 失败 四态 + 原始/补传时间对照 |
+
+★ 待发送队列服务端看不到 → `count: null` / `UNOBSERVABLE`，**不填 0**（同 `yaw: null` 规矩）。
+自测 `python selftest_connectivity.py`（13 项，回退守卫 12/13 红）。
 
 ★ **`/api/ask` 降级**：Ollama 不可用时不再 502，返回 `enhanced=false` + 原因 +
 本地规则能给的读数/粗姿态（不编造答案）。这就是"能力不可用提示与本地操作"。
