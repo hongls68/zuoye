@@ -202,6 +202,7 @@ OUTCOMES = ["成功", "部分成功", "失败", "未测"]
 
 def ask(prompt):
     try:
+        print("  " + prompt)
         return input("  └─> ").strip()
     except (EOFError, KeyboardInterrupt):
         print()
