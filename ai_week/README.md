@@ -516,9 +516,13 @@ HTTP 实测：停止后返回 `discarded=late_result_after_stop`，`voice_audio/
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/edge/model` | 目标端 ONNX 模型信息（shape / 加载耗时 / 可用性） |
-| POST | `/api/edge/infer {values}` | 目标端真实推理（周期形状匹配）+ 真实耗时 + 运行位置 |
+| GET | `/api/edge/model` | ONNX 模型信息（shape / 加载耗时 / 可用性） |
+| POST | `/api/edge/infer {values}` | 真实推理（周期形状匹配）+ 真实耗时 + 运行位置（`edge_host`） |
 | GET | `/api/capabilities` | 三层运行位置清单 + 本地/联网能力表 |
+
+> ⚠️ **诚实边界（按课程标准 §七）**：上述推理跑在近端边缘主机 `edge_host`，
+> 标准明确"电脑运行可以验证近端流程，但不能据此认定微控制器端侧部署已完成"；
+> **ESP32 目标设备端侧推理待补验**，不写成已完成。
 
 ### 5.6d 第 14 周：断网交互四态
 
